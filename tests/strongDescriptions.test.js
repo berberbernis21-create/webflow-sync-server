@@ -14,6 +14,7 @@ import {
   finalizeListingDescription,
   generateShopifyListingProse,
   listingCopyIsPublishable,
+  listingCopyIsWeak,
   listingGenerationFactsKey,
   listingProseIsThin,
   marketingListingBase,
@@ -21,6 +22,7 @@ import {
   productSentences,
   resetListingGenerationMemory,
   settleBuyerListingCopy,
+  stripListedUnderSentences,
   truncateTitleKeepingType,
 } from "../lib/shopifyIntakeImages.js";
 
@@ -180,8 +182,9 @@ test("a generation is claimed once per item per change", () => {
 test("an item with no description gets only its recorded facts", () => {
   assert.equal(
     factualListingCopy(ART),
-    "Howard Terpning, White Water Passage Signed Artist's Proof Giclee Canvas. It is listed under Art - Print."
+    "Howard Terpning, White Water Passage Signed Artist's Proof Giclee Canvas."
   );
+  assert.doesNotMatch(factualListingCopy(ART), /listed under/i);
   assert.equal(
     factualListingCopy({ name: "Zinc Top Desk - 60X30X30H - AS IS", brand: "Restoration Hardware", category: "DESK" }),
     "Zinc Top Desk by Restoration Hardware."
@@ -275,6 +278,59 @@ test("a furniture prompt keeps its maker rule and asks for no sentence count", (
   // A mirror filed under art is not written as art.
   const mirror = buildListingProsePrompt({ name: "Gold Framed Wall Mirror", category: "ART / MIRRORS" });
   assert.equal(mirror.mode, "furniture");
+});
+
+test("Ken Edwards dump is weak, strips listed-under, and Lee sofa copy passes", () => {
+  const ken = {
+    name: "Ken Edwards Stoneware Bottle Vase W/ Quail- 5X5X10",
+    brand: "",
+    category: "ACCESSORIES",
+  };
+  const dry =
+    "Ken Edwards Stoneware Bottle Vase W/ Quail. It is listed under Accessories. " +
+    "At about 5 inches across and 10 inches tall, it sits well on a side table.";
+  assert.equal(listingCopyIsWeak(dry, ken), true);
+  const stripped = stripListedUnderSentences(dry);
+  assert.doesNotMatch(stripped, /listed under/i);
+  assert.doesNotMatch(finalizeListingDescription(dry, ken, "", ""), /listed under/i);
+  assert.doesNotMatch(factualListingCopy(ken), /listed under/i);
+
+  const sofa = {
+    name: "Lee Industries 3 Seat Sofa - 96X36X35H",
+    brand: "Lee Industries",
+    category: "SOFA",
+  };
+  const good =
+    "Softly rounded arms and three plush seat sections give this large gray upholstered sofa " +
+    "a clean modern profile with generous, room-anchoring presence. " +
+    "Lee Industries 3 Seat Sofa is a three-cushion upholstered sofa designed for comfortable, " +
+    "full-size seating and everyday lounging.";
+  assert.equal(listingCopyIsWeak(good, sofa), false);
+
+  // Sync forceRefresh / allowOpenAi path: weak buyer copy must claim a generation.
+  resetListingGenerationMemory();
+  const facts = listingGenerationFactsKey({
+    name: ken.name,
+    brand: "",
+    category: "ACCESSORIES",
+    notes: "",
+    conditionIssues: "",
+    dims: { width: 5, depth: 5, height: 10 },
+    description: dry,
+  });
+  assert.equal(listingCopyIsWeak(dry, ken), true);
+  assert.equal(claimListingGeneration("ken-edwards-vase", facts), true);
+
+  const prompt = buildListingProsePrompt({
+    name: ken.name,
+    brand: "Ken Edwards",
+    category: "ACCESSORIES",
+    merchType: "furniture",
+  });
+  const promptText = `${prompt.system}\n${prompt.user}`;
+  assert.match(promptText, /QUALITY BAR|Lee Industries sofa/);
+  assert.match(promptText, /SELL THE PIECE/);
+  assert.match(promptText, /Decorative objects/);
 });
 
 test("the answer text is the sentence that names the item, not the longest one", () => {
