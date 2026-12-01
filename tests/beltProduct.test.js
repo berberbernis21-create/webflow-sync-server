@@ -64,11 +64,16 @@ test("Intake FH+X replaces a wrong first-write LG+E Belts lock", () => {
 test("wrong-site email copy points at Intake Save, not Traxia title", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("../server.js", import.meta.url), "utf8");
-  assert.match(src, /open the Intake app/i);
-  assert.match(src, /Business vertical/i);
-  assert.match(src, /hit Save/i);
-  assert.match(src, /auto-syncs Shopify/i);
-  assert.equal(/update the product in Traxia/i.test(src), false);
+  assert.match(src, /buildWrongSiteEmail/);
+  assert.match(src, /sendInternalNotificationWithAttachments/);
   assert.match(src, /refuseFurnitureToLuxuryKeywordMove/);
   assert.match(src, /cleanup\.blocked_furniture_to_luxury_keyword/);
+  assert.match(src, /productHasFurnitureCategoryAuthority/);
+  const emailSrc = fs.readFileSync(new URL("../lib/wrongSiteEmail.js", import.meta.url), "utf8");
+  assert.match(emailSrc, /Open the Intake app/i);
+  assert.match(emailSrc, /Business vertical/i);
+  assert.match(emailSrc, /Website categories/i);
+  assert.match(emailSrc, /Click Save/i);
+  assert.match(emailSrc, /auto-syncs Shopify/i);
+  assert.equal(/update the product in Traxia/i.test(emailSrc), false);
 });

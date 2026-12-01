@@ -15,8 +15,10 @@ import {
   getMissingFieldsEmailGroupRecipients,
   parseRecipients,
   sendInternalNotification,
+  sendInternalNotificationWithAttachments,
   sendMissingFieldsEmailGroupNotification,
 } from "./emailService.js";
+import { buildWrongSiteEmail } from "./lib/wrongSiteEmail.js";
 import { CATEGORY_KEYWORDS } from "./categoryKeywords.js";
 import { CATEGORY_KEYWORDS_FURNITURE, CATEGORY_KEYWORDS_FURNITURE_WEAK } from "./categoryKeywordsFurniture.js";
 import { detectBrandFromProduct } from "./brand.js";
@@ -145,60 +147,35 @@ async function sendDuplicatePlacementEmail(conflictLog, duplicateEmailSentFor) {
     return;
   }
   const recipients = parseRecipients(process.env.INTERNAL_NOTIFY_EMAIL);
-  const subject = `[Backend / Webflow sync] Product was on the wrong site (we fixed it)`;
-  const prev = String(previousVertical || "").toLowerCase();
-  const prevLabel =
-    prev === "luxury"
-      ? "Luxury / Handbags"
-      : prev === "furniture"
-        ? "Furniture & Home"
-        : String(previousVertical || "Unknown");
-  const detectedLabel =
-    String(detectedVertical || "").toLowerCase() === "luxury"
-      ? "Luxury / Handbags"
-      : String(detectedVertical || "").toLowerCase() === "furniture"
-        ? "Furniture & Home"
-        : String(detectedVertical || "Unknown");
-  const intro =
-    prev === "luxury"
-      ? "It was listed on Luxury / Handbags, but we think it belongs on Furniture & Home. We removed the Handbags copy so it only shows in one place for now."
-      : prev === "furniture"
-        ? "It was listed on Furniture & Home, but we think it belongs on Luxury / Handbags. We removed the Furniture copy so it only shows in one place for now."
-        : "It was listed on one site, but we think it belongs on the other site. We removed the extra copy so it only shows in one place for now.";
-  const wrongGuess =
-    "If this is wrong: open the Intake app, update the Business vertical and/or Website categories dropdown(s), then hit Save. That Save auto-syncs Shopify (and Webflow placement) from Intake. Intake is the source of truth — do not fix placement by guessing from a Traxia title.";
-  const body = [
-    `${productTitle || "(none)"}`,
-    "",
-    intro,
-    "",
-    wrongGuess,
-    "",
-    "Details:",
-    `  Product: ${productTitle || "(none)"}`,
-    `  Store product ID: ${shopifyProductId}`,
-    `  Used to be on: ${prevLabel}`,
-    `  We think it belongs on: ${detectedLabel}`,
-    `  Backend / Webflow ID we removed (for support logs only, search by name): ${removedId || "n/a"}`,
-  ].join("\n");
-  const htmlBody = `
-    <div style="font-family: Arial, sans-serif; line-height: 1.45; color: #111;">
-      <p><strong>${String(productTitle || "(none)")}</strong></p>
-      <p>${intro}</p>
-      <p>${wrongGuess}</p>
-      <p><strong>Details:</strong><br/>
-      Product: ${String(productTitle || "(none)")}<br/>
-      Store product ID: ${String(shopifyProductId || "n/a")}<br/>
-      Used to be on: ${prevLabel}<br/>
-      We think it belongs on: ${detectedLabel}<br/>
-      Backend / Webflow ID we removed (for support logs only, search by name): ${String(removedId || "n/a")}
-      </p>
-    </div>
-  `;
+  const email = buildWrongSiteEmail({
+    productTitle,
+    shopifyProductId,
+    previousVertical,
+    detectedVertical,
+    removedId,
+  });
 
   try {
-    await sendInternalNotification({ subject, text: body, html: htmlBody });
-    webflowLog("info", { event: "duplicate_placement.email_sent", to: recipients, shopifyProductId });
+    if (email.attachments?.length) {
+      await sendInternalNotificationWithAttachments({
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+        attachments: email.attachments,
+      });
+    } else {
+      await sendInternalNotification({
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+      });
+    }
+    webflowLog("info", {
+      event: "duplicate_placement.email_sent",
+      to: recipients,
+      shopifyProductId,
+      hasTaxonomyImage: Boolean(email.attachments?.length),
+    });
     if (duplicateEmailSentFor) duplicateEmailSentFor.add(id);
     saveDuplicatePlacementSentId(id);
   } catch (err) {
@@ -3511,14 +3488,41 @@ function shouldAllowVerticalSwitch(product, cacheEntry, options = {}) {
 }
 
 /**
+ * Furniture letter tags (esp. X Accessories) or Traxia ACCESSORIES without LG —
+ * Intake/category truth. Keyword "belt"/bag cues must not invent Luxury.
+ */
+function productHasFurnitureCategoryAuthority(product) {
+  if (!product) return false;
+  if (productHasLuxuryEcommerceTag(product)) return false;
+  if (getHardFhLgVerticalLock(product)?.vertical === "furniture") return true;
+  if (hasExplicitFurnitureVerticalTag(product)) return true;
+  if (productHasFurnitureAccessoriesCategoryTag(product)) return true;
+  const tags = getProductTagsArray(product);
+  // X is Furniture Accessories only (Luxury Accessories is A). Letter X ⇒ furniture.
+  if (getFurnitureCategoryOverrideFromEcommerceTags(tags)?.letter === "X") return true;
+  if (
+    holidayHomeDecorFromText({
+      title: product?.title || "",
+      bodyHtml: product?.body_html || "",
+      tags: tags.join(" "),
+    })
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * True when Furniture Webflow copy must not be deleted for a keyword Luxury guess.
  * Hard LG tag may still move the item; belt/description heuristics may not.
+ * Also blocks first-write Luxury when Intake/category already says Furniture (FH/X).
  */
 function refuseFurnitureToLuxuryKeywordMove(product, { previousVertical, detectedVertical } = {}) {
   if (String(detectedVertical || "").toLowerCase() !== "luxury") return false;
-  if (String(previousVertical || "").toLowerCase() !== "furniture") return false;
   if (getHardFhLgVerticalLock(product)?.vertical === "luxury") return false;
   if (productHasLuxuryEcommerceTag(product)) return false;
+  if (productHasFurnitureCategoryAuthority(product)) return true;
+  if (String(previousVertical || "").toLowerCase() !== "furniture") return false;
   return true;
 }
 
@@ -4573,6 +4577,8 @@ function productMustStayInLuxuryVertical(product) {
     return false;
   }
   if (productLooksLikeFurnitureDoll(product)) return false;
+  // FH / X / ACCESSORIES authority — keyword belt/bag cues must not lock Luxury.
+  if (productHasFurnitureCategoryAuthority(product)) return false;
   if (hasExplicitFurnitureVerticalTag(product)) return false;
   if (productIsLuxuryScarf(product)) return true;
   if (productIsLuxuryOuterwear(product)) return true;
@@ -4603,6 +4609,10 @@ function resolveVerticalFromEvidence(product, llmDetectedVertical) {
   const hardTag = getHardFhLgVerticalLock(product);
   if (hardTag) {
     return { vertical: hardTag.vertical, reason: `ecommerce_vertical_tag_${hardTag.tag.toLowerCase()}` };
+  }
+  // Letter X / Traxia ACCESSORIES without LG = Furniture. Never let "belt" in copy invent Luxury.
+  if (productHasFurnitureCategoryAuthority(product)) {
+    return { vertical: "furniture", reason: "intake_furniture_category_authority" };
   }
   if (productIsLuxuryScarf(product)) {
     return { vertical: "luxury", reason: "luxury_scarf_always" };
@@ -4965,10 +4975,12 @@ const BAG_AGENDA_KEYWORDS = [
   "document holder", "folio", "business card case", "ipad case", "tablet case",
 ];
 
-/** Wearables (bags, backpacks, gloves, etc.) are Luxury — never Furniture unless merchant tagged FH. */
+/** Wearables (bags, backpacks, gloves, etc.) are Luxury — never Furniture unless merchant tagged FH/X. */
 function productMustBeLuxuryVertical(product) {
   if (productIsLuxuryScarf(product)) return true;
   if (productIsFineArtFurnitureVertical(product)) return false;
+  // Intake / ecommerce category wins — never guess Luxury over FH, X, or ACCESSORIES.
+  if (productHasFurnitureCategoryAuthority(product)) return false;
   if (hasExplicitFurnitureVerticalTag(product)) return false;
   if (productLooksLikeFurnitureDoll(product)) return false;
   if (
