@@ -69,6 +69,7 @@ import {
   productTitleLooksLikeWearableJewelry,
   hasStrongLuxurySignalsInTitle,
 } from "./vertical.js";
+import { isBeltProduct, productLooksLikeHolidayHomeDecor as holidayHomeDecorFromText } from "./beltProduct.js";
 import {
   ECOMMERCE_TAG_PREFIX,
   ECOMMERCE_VERTICAL_TAG_FURNITURE,
@@ -165,7 +166,7 @@ async function sendDuplicatePlacementEmail(conflictLog, duplicateEmailSentFor) {
         ? "It was listed on Furniture & Home, but we think it belongs on Luxury / Handbags. We removed the Furniture copy so it only shows in one place for now."
         : "It was listed on one site, but we think it belongs on the other site. We removed the extra copy so it only shows in one place for now.";
   const wrongGuess =
-    "If we got it wrong: update the product in Traxia. Change the title so it clearly says what the item is (lamp, vase, tray, handbag, wallet, etc.). Fix tags and product type if they do not match. Then run your next sync so we can place it correctly.";
+    "If this is wrong: open the Intake app, update the Business vertical and/or Website categories dropdown(s), then hit Save. That Save auto-syncs Shopify (and Webflow placement) from Intake. Intake is the source of truth — do not fix placement by guessing from a Traxia title.";
   const body = [
     `${productTitle || "(none)"}`,
     "",
@@ -3487,11 +3488,38 @@ function shouldAllowVerticalSwitch(product, cacheEntry, options = {}) {
   );
   if (ecommerceDecision != null) return ecommerceDecision;
 
-  // Untagged inventory keeps the existing best-guess behavior.
+  // Intake-first: once on Furniture & Home, keyword/title guesses (Santa "belt",
+  // ACCESSORIES, etc.) must NEVER yank the item to Luxury / Handbags. Only an
+  // explicit LG ecommerce tag (handled above) may authorize that switch.
+  if (placed.vertical === "furniture" && !productHasLuxuryEcommerceTag(product)) {
+    webflowLog("info", {
+      event: "vertical.switch_blocked_intake_furniture",
+      shopifyProductId: product?.id != null ? String(product.id) : null,
+      productTitle: product?.title || "",
+      placedVertical: placed.vertical,
+      message:
+        "Furniture placement stands — refusing Luxury switch without LG tag (Intake vertical is truth)",
+    });
+    return false;
+  }
+
+  // Untagged inventory keeps the existing best-guess behavior (other directions).
   if (options.forceReclassify === true) return true;
   const trigger = options.syncTrigger || "sync-all";
   if (trigger === "webhook" || trigger === "sync-by-ids") return true;
   return trigger !== "sync-all" && (!cacheEntry?.webflowId || !cacheEntry?.vertical);
+}
+
+/**
+ * True when Furniture Webflow copy must not be deleted for a keyword Luxury guess.
+ * Hard LG tag may still move the item; belt/description heuristics may not.
+ */
+function refuseFurnitureToLuxuryKeywordMove(product, { previousVertical, detectedVertical } = {}) {
+  if (String(detectedVertical || "").toLowerCase() !== "luxury") return false;
+  if (String(previousVertical || "").toLowerCase() !== "furniture") return false;
+  if (getHardFhLgVerticalLock(product)?.vertical === "luxury") return false;
+  if (productHasLuxuryEcommerceTag(product)) return false;
+  return true;
 }
 
 /* ======================================================
@@ -4516,6 +4544,16 @@ function productMustBeFurnitureVertical(product) {
   if (productIsWearableJewelryPendant(product)) return false;
   if (productIsLuxuryOuterwear(product)) return false;
   if (productIsLuxuryScarf(product)) return false;
+  if (
+    holidayHomeDecorFromText({
+      title: product?.title || "",
+      bodyHtml: product?.body_html || "",
+      tags: getProductTagsArray(product).join(" "),
+    })
+  ) {
+    return true;
+  }
+  if (productLooksLikeFurnitureDoll(product)) return true;
   if (productIsGenuineFurnitureInventory(product)) return true;
   if (productDimensionsForceFurniture(product)) return true;
   return false;
@@ -4524,6 +4562,18 @@ function productMustBeFurnitureVertical(product) {
 /** Belts, bags, jewelry, LG/OJ tags, etc. — sync must never move these to Furniture & Home. */
 function productMustStayInLuxuryVertical(product) {
   if (!product) return false;
+  // Holiday / stuffed home decor stays Furniture even if copy mentions a costume belt.
+  if (
+    holidayHomeDecorFromText({
+      title: product?.title || "",
+      bodyHtml: product?.body_html || "",
+      tags: getProductTagsArray(product).join(" "),
+    })
+  ) {
+    return false;
+  }
+  if (productLooksLikeFurnitureDoll(product)) return false;
+  if (hasExplicitFurnitureVerticalTag(product)) return false;
   if (productIsLuxuryScarf(product)) return true;
   if (productIsLuxuryOuterwear(product)) return true;
   if (productTitleLooksLikeWearableJewelry(product)) return true;
@@ -4908,11 +4958,6 @@ function productLooksLikeFurnitureDoll(product) {
   return matchWordBoundary(text, "doll") || matchWordBoundary(text, "dolls");
 }
 
-/** Belt terms — title + description: force Belts (chain belt, belt accessory, etc.). */
-const BELT_KEYWORDS = [
-  "belt", "belts", "chain belt", "belt accessory", "belt accessories", "waist belt", "leather belt",
-];
-
 /** Bag/agenda terms — if present, never force to Accessories; use real category (Crossbody, Handbags, etc.) or Other. */
 const BAG_AGENDA_KEYWORDS = [
   "crossbody", "handbag", "handbags", "tote", "totes", "wallet", "wallets", "clutch", "backpack", "backpacks",
@@ -4924,6 +4969,17 @@ const BAG_AGENDA_KEYWORDS = [
 function productMustBeLuxuryVertical(product) {
   if (productIsLuxuryScarf(product)) return true;
   if (productIsFineArtFurnitureVertical(product)) return false;
+  if (hasExplicitFurnitureVerticalTag(product)) return false;
+  if (productLooksLikeFurnitureDoll(product)) return false;
+  if (
+    holidayHomeDecorFromText({
+      title: product?.title || "",
+      bodyHtml: product?.body_html || "",
+      tags: getProductTagsArray(product).join(" "),
+    })
+  ) {
+    return false;
+  }
   const title = product?.title || "";
   const description = product?.body_html || "";
   if (isBagOrAgendaProduct(title, description)) return true;
@@ -4955,15 +5011,6 @@ function isBagOrAgendaProduct(title, descriptionHtml) {
   const text = [(title || "").trim(), desc].filter(Boolean).join(" ").toLowerCase();
   if (!text) return false;
   return BAG_AGENDA_KEYWORDS.some((kw) => matchWordBoundary(text, kw));
-}
-
-/** True if title or description indicate a belt — force category Belts. */
-function isBeltProduct(title, descriptionHtml) {
-  const stripHtml = (html) => (html || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-  const desc = stripHtml(descriptionHtml || "").trim();
-  const text = [(title || "").trim(), desc].filter(Boolean).join(" ").toLowerCase();
-  if (!text) return false;
-  return BELT_KEYWORDS.some((kw) => matchWordBoundary(text, kw));
 }
 
 /** Drawer/case hardware — copy often says "ring pull(s)"; must not match jewelry keyword `ring`. */
@@ -8819,6 +8866,25 @@ async function syncSingleProductCore(product, cache, options = {}) {
         product.title || null
       );
       if (existingInFurniture) {
+        // Keyword Luxury guess (Santa belt, etc.) must not delete Furniture or email.
+        if (
+          refuseFurnitureToLuxuryKeywordMove(product, {
+            previousVertical: "furniture",
+            detectedVertical: "luxury",
+          })
+        ) {
+          webflowLog("warn", {
+            event: "cleanup.blocked_furniture_to_luxury_keyword",
+            shopifyProductId,
+            webflowId: existingInFurniture.id,
+            productTitle: product.title || "",
+            message:
+              "Keeping Furniture Webflow copy — Luxury was a keyword guess without LG tag (Intake vertical is truth)",
+          });
+          vertical = "furniture";
+          detectedVertical = "furniture";
+          verticalCorrected = false;
+        } else {
         const full = await getWebflowEcommerceProductById(furnitureConfig.siteId, existingInFurniture.id, furnitureConfig.token);
         const alreadyArchived = full?.isArchived === true;
         if (alreadyArchived) {
@@ -8839,7 +8905,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
             await deleteWebflowEcommerceProduct(furnitureConfig.siteId, existingInFurniture.id, furnitureConfig.token);
             webflowLog("info", { event: "cleanup.removed_from_furniture", shopifyProductId, webflowId: existingInFurniture.id });
             if (cacheEntry?.vertical === "furniture") delete cache[shopifyProductId];
-            // Always email on site switch — including absolute LG/FH locks (those are the moves staff care about).
+            // Email only when LG tag (or hard lock) authorized the move — not keyword guesses.
             await sendDuplicatePlacementEmail(
               {
                 productTitle: product.title || "",
@@ -8854,6 +8920,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
           } catch (err) {
             webflowLog("error", { event: "cleanup.remove_furniture_failed", shopifyProductId, webflowId: existingInFurniture.id, message: err.message });
           }
+        }
         }
       }
     }
@@ -8910,6 +8977,24 @@ async function syncSingleProductCore(product, cache, options = {}) {
     cacheEntry?.vertical === "furniture" &&
     cacheEntry?.webflowId
   ) {
+    if (
+      refuseFurnitureToLuxuryKeywordMove(product, {
+        previousVertical: "furniture",
+        detectedVertical: "luxury",
+      })
+    ) {
+      webflowLog("warn", {
+        event: "vertical.blocked_jewelry_furniture_to_luxury_keyword",
+        shopifyProductId,
+        webflowId: cacheEntry.webflowId,
+        productTitle: product.title || "",
+        message:
+          "Keeping Furniture placement — Luxury was a keyword guess without LG tag (Intake vertical is truth)",
+      });
+      vertical = "furniture";
+      detectedVertical = "furniture";
+      verticalCorrected = false;
+    } else {
     const furnitureConfig = getWebflowConfig("furniture");
     let alreadyArchived = false;
     if (furnitureConfig?.siteId && furnitureConfig?.token) {
@@ -8953,6 +9038,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
     };
     const result = await syncSingleProductCore(product, cache, { ...options, forceReclassify: true });
     return { ...result, duplicateCorrected: !alreadyArchived, duplicateLog };
+    }
   }
 
   let config = getWebflowConfig(vertical);
@@ -10258,6 +10344,23 @@ async function syncSingleProductCore(product, cache, options = {}) {
       if (furnitureConfig?.token) {
         const existingInFurniture = await findExistingFurnitureItem(shopifyProductId, shopifyUrl, slug, furnitureConfig, name);
         if (existingInFurniture) {
+          if (
+            refuseFurnitureToLuxuryKeywordMove(product, {
+              previousVertical: "furniture",
+              detectedVertical: "luxury",
+            })
+          ) {
+            webflowLog("warn", {
+              event: "sweep.blocked_furniture_to_luxury_keyword",
+              shopifyProductId,
+              webflowId: existingInFurniture.id,
+              productTitle: name,
+              message:
+                "Keeping Furniture Webflow copy — Luxury was a keyword guess without LG tag (Intake vertical is truth)",
+            });
+            detectedVertical = "furniture";
+            vertical = "furniture";
+          } else {
           let alreadyArchived = false;
           if (furnitureUsesEcommerceApi(furnitureConfig)) {
             const full = await getWebflowEcommerceProductById(furnitureConfig.siteId, existingInFurniture.id, furnitureConfig.token);
@@ -10277,7 +10380,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
             try {
               await removeFurnitureWebflowItem(furnitureConfig, existingInFurniture.id);
               webflowLog("info", { event: "sweep.removed_from_furniture", shopifyProductId, webflowId: existingInFurniture.id });
-              // Always email on site switch — including absolute LG/FH locks.
+              // Email only when LG tag authorized the move.
               await sendDuplicatePlacementEmail(
                 {
                   productTitle: name,
@@ -10292,6 +10395,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
             } catch (err) {
               webflowLog("error", { event: "sweep.remove_furniture_failed", shopifyProductId, webflowId: existingInFurniture.id, message: err.message });
             }
+          }
           }
         }
       }

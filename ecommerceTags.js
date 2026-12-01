@@ -59,7 +59,8 @@ export const ECOMMERCE_LEGACY_LETTERS = { LG: { J: "OJ" } };
 export const ECOMMERCE_LABEL_ALIASES = { LG: { watches: "A" } };
 
 const LUXURY_VERTICAL_WORDS = new Set([
-  "luxury", "lg", "luxury goods", "luxurygoods", "handbag", "handbags", "jewelry", "accessories",
+  // Accessories is a website category letter (X/A), never a vertical synonym for LG.
+  "luxury", "lg", "luxury goods", "luxurygoods", "handbag", "handbags", "jewelry",
 ]);
 const FURNITURE_VERTICAL_WORDS = new Set([
   "furniture", "fh", "furniture & home", "furniture / home", "furniture/home", "furniture home",
@@ -203,18 +204,28 @@ export function planListingCodeTags({
   const conflicts = shop.conflicts;
   const sameAsBase = Boolean(base) && !conflicts.length && shopifyKey === String(base);
   const person = String(authority || "").toLowerCase() === "intake";
-  if (iv && (person || sameAsBase)) {
+  // Cross-vertical mismatch: Intake wins. Do not permanently lock the first
+  // Shopify vertical (e.g. keyword Belts/LG) when Intake says Furniture/FH.
+  const verticalMismatch = Boolean(iv && shop.vertical && shop.vertical !== iv);
+  if (iv && (person || sameAsBase || verticalMismatch)) {
     const remove = [];
     for (const list of Object.values(shop.verticalTags)) remove.push(...list);
     const scopes = new Set([shop.scope, iv, ...shop.verticals].filter(Boolean));
-    // A letter is taken off only when a letter replaces it, or a person chose none.
-    if (ic || person) {
+    // A letter is taken off only when a letter replaces it, a person chose none,
+    // or we are healing a wrong vertical (old letter belongs to the other table).
+    if (ic || person || verticalMismatch) {
       for (const use of scopes) {
         const found = resolveEcommerceCodes(existingTags, { scope: use });
         for (const list of Object.values(found.letterTags)) remove.push(...list);
       }
     }
-    const letter = ic || (person ? "" : shop.vertical === iv || !shop.vertical ? shop.letter : "");
+    const letter =
+      ic ||
+      (person || verticalMismatch
+        ? ""
+        : shop.vertical === iv || !shop.vertical
+          ? shop.letter
+          : "");
     return {
       mode: "replace",
       vertical: iv,

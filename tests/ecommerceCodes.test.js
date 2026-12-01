@@ -131,7 +131,8 @@ function makeWorld({ tags = "FH, D, chair", stampReply = {} } = {}) {
   return state;
 }
 
-/** What Pricing Engine posts when a name changes (listing_delta_payload): name, body and a tag refresh. */
+/** What Pricing Engine posts when a name changes (listing_delta_payload): name, body and a tag refresh.
+ * Merch/website match the Intake row (luxury fur). Cross-vertical Intake furniture would replace LG. */
 function nameSavePayload(over = {}) {
   return {
     intakeItemId: ITEM_ID,
@@ -145,12 +146,20 @@ function nameSavePayload(over = {}) {
     notes: "",
     conditionIssues: "",
     clearedNote: true,
-    ecommerceTags: "FH, X, vintage-fur-jacket, red-fox-fur",
-    merchType: "furniture",
-    websiteCategory: "X",
+    ecommerceTags: "LG, O, vintage-fur-jacket, red-fox-fur",
+    merchType: "luxury",
+    websiteCategory: "O",
     category: "COAT",
     brand: "",
-    intakeItem: { id: ITEM_ID, description: BODY, notes: "", conditionIssues: "", ecommerceTags: "FH, X" },
+    intakeItem: {
+      id: ITEM_ID,
+      description: BODY,
+      notes: "",
+      conditionIssues: "",
+      ecommerceTags: "LG, O",
+      merchType: "luxury",
+      websiteCategory: "O",
+    },
     ...over,
   };
 }
@@ -208,8 +217,17 @@ test("jewelry codes are not read as invented maker names", () => {
 // --- the write plan ----------------------------------------------------------
 
 test("plan: codes on the product stay, a missing one is filled, a second letter is never added", () => {
-  const keep = planListingCodeTags({ existingTags: "LG, O, fur", intakeVertical: "furniture", intakeLetter: "X" });
-  assert.deepEqual([keep.mode, keep.vertical, keep.letter, keep.add, keep.remove], ["protect", "LG", "O", [], []]);
+  // Cross-vertical: Intake wins — do not permanently lock first Shopify LG/Belts write.
+  const cross = planListingCodeTags({
+    existingTags: "LG, E, Belts, Luxury Goods",
+    intakeVertical: "furniture",
+    intakeLetter: "X",
+  });
+  assert.equal(cross.mode, "replace");
+  assert.deepEqual([cross.vertical, cross.letter], ["FH", "X"]);
+  assert.ok(cross.remove.includes("LG"));
+  assert.ok(cross.remove.includes("E"));
+  assert.deepEqual(cross.add, ["FH", "X"]);
 
   const sameVertical = planListingCodeTags({ existingTags: "FH, A", intakeVertical: "furniture", intakeLetter: "X" });
   assert.deepEqual([sameVertical.letter, sameVertical.add, sameVertical.remove], ["A", [], []]);
@@ -220,9 +238,10 @@ test("plan: codes on the product stay, a missing one is filled, a second letter 
   const nothing = planListingCodeTags({ existingTags: "oak", intakeVertical: "luxury", intakeLetter: "H" });
   assert.deepEqual([nothing.vertical, nothing.letter, nothing.add], ["LG", "H", ["LG", "H"]]);
 
-  // Staff's vertical with no letter: Intake's letter belongs to another vertical and is not added.
+  // Wrong vertical on Shopify (LG) vs Intake furniture → replace with FH + letter.
   const otherVertical = planListingCodeTags({ existingTags: "LG", intakeVertical: "furniture", intakeLetter: "B" });
-  assert.deepEqual([otherVertical.vertical, otherVertical.letter, otherVertical.add], ["LG", "", []]);
+  assert.equal(otherVertical.mode, "replace");
+  assert.deepEqual([otherVertical.vertical, otherVertical.letter, otherVertical.add], ["FH", "B", ["FH", "B"]]);
 });
 
 test("plan: a person's change in the Intake app replaces the codes", () => {
