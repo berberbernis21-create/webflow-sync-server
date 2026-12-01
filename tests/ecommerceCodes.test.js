@@ -9,6 +9,7 @@ import {
   resolveEcommerceCodes,
 } from "../ecommerceTags.js";
 import {
+  buildSyncSnapshot,
   handleIntakeListingUpdate,
   intakeMirrorFactHash,
   mergeProtectedListingTags,
@@ -18,6 +19,7 @@ import {
   resetMirrorWebhookCoalesceForTests,
   resetTraxiaExtraCacheForTests,
   resolveIntakeShopifyTaxonomy,
+  shopifyWritebackDecision,
   tagMakerTokens,
 } from "../lib/shopifyIntakeImages.js";
 import { resetShopifyThrottleForTests } from "../lib/shopifyThrottle.js";
@@ -43,11 +45,12 @@ const PRODUCT_ID = "9717446902019";
 const BODY =
   "A vintage red fox fur jacket with a notched collar, a satin lining and two slash pockets at the hip.";
 
-function makeWorld({ tags = "FH, D, chair", stampReply = {} } = {}) {
+function makeWorld({ tags = "FH, D, chair", stampReply = {}, snapshot = null } = {}) {
   const state = {
     calls: [],
     stamps: [],
     stampReply,
+    snapshot,
     product: {
       id: Number(PRODUCT_ID),
       title: "Vintage Red Fox Fur Jacket",
@@ -105,6 +108,7 @@ function makeWorld({ tags = "FH, D, chair", stampReply = {} } = {}) {
           weightLbs: null,
           retailPrice: 450,
           shopifyLinkState: "linked",
+          ...(state.snapshot ? { shopifySyncSnapshot: state.snapshot } : {}),
         },
         bySku: null,
       });
@@ -331,6 +335,80 @@ test("mirror: a tag-only change is a change (FH, O after FH, D), the same tags a
   assert.equal(world.stamps.length, 2);
   assert.equal(world.stamps.at(-1).shopifyTags, "FH, O");
   assert.equal(world.productPuts().length, 0);
+});
+
+test("moment of truth: stable product → Shopify adds X → mirror stamps shopifyTags for Intake", async () => {
+  const settledAt = "2026-05-01T12:00:00.000Z";
+  const bodyHtml = `<p>${BODY}</p>`;
+  const snapshot = buildSyncSnapshot({
+    intakeItemId: ITEM_ID,
+    shopifyProductId: PRODUCT_ID,
+    sku: "TRX-9",
+    body: bodyHtml,
+    title: "Vintage Red Fox Fur Jacket",
+    tags: "FH, D, chair",
+    price: "450.00",
+    at: settledAt,
+  });
+  const world = makeWorld({ tags: "FH, D, chair", snapshot });
+  world.product.body_html = bodyHtml;
+  world.product.updated_at = settledAt;
+  // Same tags as snapshot: echo (left to PE). Still stamps so PE can no-op.
+  const echoDecision = shopifyWritebackDecision({
+    snapshot,
+    updatedAt: settledAt,
+    title: world.product.title,
+    body: bodyHtml,
+    tags: world.product.tags,
+    price: "450.00",
+    intakeTitle: world.product.title,
+  });
+  assert.equal(echoDecision.reason, "echo");
+  await mirrorShopifyProductToIntake(structuredClone(world.product), { log: () => {} });
+  assert.equal(world.stamps.length, 1);
+  assert.equal(world.stamps[0].shopifyTags, "FH, D, chair");
+  resetIntakeMirrorRecentForTests();
+  // Staff add Accessories (X). Title/price/body unchanged; updated_at same-second (stale).
+  world.product.tags = "FH, X, chair";
+  const decision = shopifyWritebackDecision({
+    snapshot,
+    updatedAt: settledAt,
+    title: world.product.title,
+    body: bodyHtml,
+    tags: world.product.tags,
+    price: "450.00",
+    intakeTitle: world.product.title,
+  });
+  assert.equal(decision.apply, false);
+  assert.equal(decision.reason, "stale");
+  const result = await mirrorShopifyProductToIntake(structuredClone(world.product), { log: () => {} });
+  assert.equal(result.ok, true);
+  assert.notEqual(result.reason, "stale");
+  assert.equal(world.stamps.length, 2);
+  assert.equal(world.stamps.at(-1).shopifyTags, "FH, X, chair");
+  assert.equal(world.stamps.at(-1).resyncListing, false);
+  assert.equal(world.productPuts().length, 0);
+});
+
+test("our own listing push of the same codes does not churn Intake stamps beyond the echo", async () => {
+  const world = makeWorld({ tags: "FH, X, Accessories" });
+  const result = await handleIntakeListingUpdate(
+    tagSavePayload({
+      ecommerceTags: "FH, X, Accessories",
+      merchType: "furniture",
+      websiteCategory: "X",
+      taxonomyAuthority: "intake",
+    })
+  );
+  assert.equal(result.status, "updated");
+  const tags = world.tagList();
+  assert.ok(tags.includes("FH") && tags.includes("X"));
+  // Echo stamp after our write carries the same codes — PE agrees / no-ops; we still
+  // send shopifyTags so Pricing Engine can detect agreement without a second PUT.
+  const echoStamp = world.stamps.at(-1);
+  assert.match(String(echoStamp.shopifyTags || ""), /FH/);
+  assert.match(String(echoStamp.shopifyTags || ""), /\bX\b/);
+  assert.equal(world.productPuts().length, 1);
 });
 
 test("mirror: two letters with a known new one, the old letter is taken off with a tags-only write", async () => {

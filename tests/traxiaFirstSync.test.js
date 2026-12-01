@@ -304,6 +304,18 @@ test("shouldFetchTraxiaExtra skips when nothing Traxia-owned changed or Extra In
     }).reason,
     "note_probe"
   );
+  // Same-second/stale writeback still probes Extra Info on webhook note path.
+  assert.equal(
+    shouldFetchTraxiaExtra({
+      sku: SKU,
+      liveExtraKnown: false,
+      writebackApply: false,
+      writebackReason: "stale",
+      probeNotes: true,
+      shopifyProductId: PRODUCT_ID,
+    }).reason,
+    "note_probe"
+  );
   rememberOwnListingWrite(PRODUCT_ID);
   assert.equal(
     shouldFetchTraxiaExtra({
