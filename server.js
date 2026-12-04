@@ -98,6 +98,8 @@ import {
   ownWriteSyncSkipsGalleryCheck,
   planManualShopifyLink,
   fetchShopifyProductsByExactTitle,
+  publishShopifyProductIfDraft,
+  shopifyListingPublishStatus,
   shopifyStatusUnlinks,
   SHOPIFY_WEBHOOK_COALESCE_CEILING_MS,
   stripListingDimJunk,
@@ -2806,7 +2808,7 @@ function mergeProductTagsForSync(existingTags, department, category) {
   return combined;
 }
 
-async function updateShopifyVendorAndType(productId, brandValue, productType, existingTags, department, category, descriptionHtml) {
+async function updateShopifyVendorAndType(productId, brandValue, productType, existingTags, department, category, descriptionHtml, currentStatus) {
   const mutation = `
     mutation UpdateProduct($input: ProductInput!) {
       productUpdate(input: $input) {
@@ -2838,6 +2840,11 @@ async function updateShopifyVendorAndType(productId, brandValue, productType, ex
   // Only update description if explicitly provided (not null and not empty)
   if (descriptionHtml != null && String(descriptionHtml).trim() !== "") {
     input.descriptionHtml = String(descriptionHtml).trim();
+  }
+  // Same publish rule as listing writes: a draft product this sync touches goes Active.
+  // Already-active is omitted so the echo webhook does not rewrite status.
+  if (shopifyListingPublishStatus(currentStatus) === "active") {
+    input.status = "ACTIVE";
   }
   const variables = { input };
 
@@ -9449,6 +9456,12 @@ async function syncSingleProductCore(product, cache, options = {}) {
         dimensionsStatus: vertical === "furniture" ? dimensionsStatus : undefined,
       });
       // Only pass description if it changed
+      const published = await publishShopifyProductIfDraft(product, {
+        log: (level, data) => webflowLog(level, data),
+      });
+      if (published?.published) {
+        suppressWebhookSyncForProduct(shopifyProductId, INTAKE_WRITE_WEBHOOK_SUPPRESS_MS);
+      }
       await updateShopifyVendorAndType(
         shopifyProductId,
         brand,
@@ -9456,7 +9469,8 @@ async function syncSingleProductCore(product, cache, options = {}) {
         getProductTagsArray(product),
         shopifyDepartment,
         shopifyCategoryValue,
-        descriptionChanged ? description : null
+        descriptionChanged ? description : null,
+        product.status
       );
     }
   } catch (err) {
@@ -10641,6 +10655,13 @@ async function runWebhookSingleProductSync(shopifyProductId, triggerPath, { skip
         disappeared,
       });
       return;
+    }
+    // Webhook product sync publishes. A payload that still says draft is not left draft.
+    const published = await publishShopifyProductIfDraft(product, {
+      log: (level, data) => webflowLog(level, data),
+    });
+    if (published?.published) {
+      suppressWebhookSyncForProduct(id, INTAKE_WRITE_WEBHOOK_SUPPRESS_MS);
     }
     // Traxia name/SKU → Shopify → Intake: stamp Intake name + traxiaSku + shopifyProductId.
     // Match via External Link / intake-uuid tag / prior shopifyProductId / exact title.
