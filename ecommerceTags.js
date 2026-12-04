@@ -204,9 +204,14 @@ export function planListingCodeTags({
   const conflicts = shop.conflicts;
   const sameAsBase = Boolean(base) && !conflicts.length && shopifyKey === String(base);
   const person = String(authority || "").toLowerCase() === "intake";
-  // Cross-vertical mismatch: Intake wins. Do not permanently lock the first
-  // Shopify vertical (e.g. keyword Belts/LG) when Intake says Furniture/FH.
-  const verticalMismatch = Boolean(iv && shop.vertical && shop.vertical !== iv);
+  // A keyword first-write (Belts, Luxury Goods) is not a staff code push.
+  // Intake's dropdowns replace that. A clean FH / LG / letter already on the
+  // product was typed in Shopify and stays; the stamp copies it into Intake.
+  const keywordGuess = expandProductTags({ tags: existingTags }).some((tag) => {
+    const low = String(tag || "").trim().toLowerCase();
+    return low === "belts" || low === "luxury goods" || low === "furniture & home";
+  });
+  const verticalMismatch = Boolean(iv && shop.vertical && shop.vertical !== iv && keywordGuess);
   if (iv && (person || sameAsBase || verticalMismatch)) {
     const remove = [];
     for (const list of Object.values(shop.verticalTags)) remove.push(...list);

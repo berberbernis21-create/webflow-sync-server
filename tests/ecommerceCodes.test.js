@@ -242,10 +242,11 @@ test("plan: codes on the product stay, a missing one is filled, a second letter 
   const nothing = planListingCodeTags({ existingTags: "oak", intakeVertical: "luxury", intakeLetter: "H" });
   assert.deepEqual([nothing.vertical, nothing.letter, nothing.add], ["LG", "H", ["LG", "H"]]);
 
-  // Wrong vertical on Shopify (LG) vs Intake furniture → replace with FH + letter.
+  // A clean LG on the product is a staff push. It stays. Intake adopts it.
   const otherVertical = planListingCodeTags({ existingTags: "LG", intakeVertical: "furniture", intakeLetter: "B" });
-  assert.equal(otherVertical.mode, "replace");
-  assert.deepEqual([otherVertical.vertical, otherVertical.letter, otherVertical.add], ["FH", "B", ["FH", "B"]]);
+  assert.equal(otherVertical.mode, "protect");
+  assert.equal(otherVertical.vertical, "LG");
+  assert.deepEqual(otherVertical.add, []);
 });
 
 test("plan: a person's change in the Intake app replaces the codes", () => {
