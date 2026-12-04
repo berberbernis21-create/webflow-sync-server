@@ -101,8 +101,8 @@ test("wear and extra information are blended into the sell paragraph, and a clea
   };
   const body = appendIntakeNotesToDescription(sell, item.notes, "", item);
   assert.match(body, /metal with light wear on the metal/i);
-  assert.match(body, /some stuff cursor need to figure out/i);
-  assert.match(body, /where it is coming from/i);
+  assert.doesNotMatch(body, /cursor/i);
+  assert.doesNotMatch(body, /figure out/i);
   assert.doesNotMatch(body, /There is light wear on the metal\.\s+Has some stuff/i);
   assert.doesNotMatch(body, /\.\s+Has some stuff cursor need/i);
   const webhook = {
