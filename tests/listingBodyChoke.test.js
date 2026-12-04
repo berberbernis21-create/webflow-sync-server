@@ -68,6 +68,7 @@ test("an Intake note of light wear on metal is called out and cannot be left out
   };
   const woven = appendIntakeNotesToDescription(sell, item.notes, "", item);
   assert.match(woven, /light wear on the metal/i);
+  assert.doesNotMatch(woven, /there is light wear on the metal\./i);
   assert.equal(bodyOmitsCalledOutDetail(woven, item), false);
   const omitted = applyListingWriteGuard(
     { bodyHtml: `<p>${sell}</p>`, price: "199.00" },
@@ -101,7 +102,8 @@ test("wear and extra information are blended into the sell paragraph, and a clea
     extraInformation: extra,
   };
   const body = appendIntakeNotesToDescription(sell, item.notes, "", item);
-  assert.match(body, /there is light wear on the metal/i);
+  assert.match(body, /light wear on the metal/i);
+  assert.doesNotMatch(body, /there is light wear on the metal\./i);
   assert.doesNotMatch(body, /metal with light wear on the metal/i);
   assert.doesNotMatch(body, /cursor/i);
   assert.doesNotMatch(body, /figure out/i);
@@ -177,7 +179,8 @@ const LUXURY_CLOSING = "See our authentication commitment below.";
 test("LG and furniture closings, and the intake note, stay on the right items", () => {
   const body = appendIntakeNotesToDescription(FACETTES_SELL, FACETTES.notes, "", FACETTES);
   const lowered = body.toLowerCase();
-  assert.match(body, /there is light wear on the metal/i);
+  assert.match(body, /light wear on the metal/i);
+  assert.doesNotMatch(body, /there is light wear on the metal\./i);
   assert.doesNotMatch(body, /light wear on metal/i);
   assert.match(body, /we offer global shipping\./i);
   assert.ok(body.includes(LUXURY_CLOSING));
@@ -217,7 +220,8 @@ test("LG and furniture closings, and the intake note, stay on the right items", 
   const stripped = appendIntakeNotesToDescription(FLUFF, FACETTES.notes, "", FACETTES);
   assert.equal(/exquisite|embodies the luxury|perfect addition|touch of elegance/i.test(stripped), false);
   assert.equal(/with light wear on the metal design/i.test(stripped), false);
-  assert.match(stripped, /there is light wear on the metal/i);
+  assert.match(stripped, /light wear/i);
+  assert.doesNotMatch(stripped, /there is light wear on the metal\./i);
   assert.equal(/it measures/i.test(stripped), false);
   assert.match(stripped, /we offer global shipping\./i);
   assert.equal(/return policy/i.test(stripped), false);
