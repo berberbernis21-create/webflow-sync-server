@@ -6,6 +6,8 @@ import {
   applyListingWriteGuard,
   bodyIsWeakDump,
   bodyOmitsCalledOutDetail,
+  mergeShopifyBodyNoteIntoIntake,
+  resolveShopifyExtraInformation,
   decideShopifyPriceWrite,
   diffShopifyWebhook,
   enforceOpeningWithoutSize,
@@ -84,6 +86,60 @@ test("an Intake note of light wear on metal is called out and cannot be left out
     /light wear on the metal/i
   );
   assert.match(fromExtra, /light wear on the metal/i);
+});
+
+test("wear and extra information are blended into the sell paragraph, and a clear removes only the extra fact", () => {
+  const extra = "Has some stuff cursor need to figure out so he can see wher it si coming from";
+  const sell =
+    "Polished gold-tone metal and a hexagonal medallion carrying the Louis Vuitton monogram make this Facettes charm something you notice on a handle, not a blank key tag. " +
+    "It hangs from its own ring, and a small connecting ring plus a swivel clasp let the monogram turn to face out when the charm is clipped to a bag or left on keys. " +
+    "Facettes is this faceted metal charm from Louis Vuitton, finished like a piece of jewelry for the bag.";
+  const item = {
+    name: "Louis Vuitton Facettes Bag Charm & Key Holder",
+    notes: "Light Wear on Metal",
+    extraInformation: extra,
+  };
+  const body = appendIntakeNotesToDescription(sell, item.notes, "", item);
+  assert.match(body, /metal with light wear on the metal/i);
+  assert.match(body, /some stuff cursor need to figure out/i);
+  assert.match(body, /where it is coming from/i);
+  assert.doesNotMatch(body, /There is light wear on the metal\.\s+Has some stuff/i);
+  assert.doesNotMatch(body, /\.\s+Has some stuff cursor need/i);
+  const webhook = {
+    id: 9858346680579,
+    title: item.name,
+    tags: "ACTIVE, JEWELRY, Used",
+    variants: [{ price: "199.00" }],
+  };
+  const live = { ...webhook, body_html: `<p>${extra}</p>` };
+  const found = resolveShopifyExtraInformation(webhook, live);
+  assert.equal(found.known, true);
+  assert.match(found.text, /some stuff cursor need to figure out/);
+  assert.equal(resolveShopifyExtraInformation(webhook).known, false);
+  const saved = mergeShopifyBodyNoteIntoIntake({
+    storedNotes: "Light Wear on Metal",
+    rememberedShopifyNote: "",
+    incomingShopifyNote: extra,
+  });
+  assert.match(saved.notes, /Light Wear on Metal/);
+  assert.match(saved.notes, /some stuff cursor/);
+  const cleared = mergeShopifyBodyNoteIntoIntake({
+    storedNotes: saved.notes,
+    rememberedShopifyNote: extra,
+    incomingShopifyNote: "",
+  });
+  assert.match(cleared.notes, /Light Wear on Metal/);
+  assert.doesNotMatch(cleared.notes, /some stuff/);
+  const afterClear = appendIntakeNotesToDescription(sell, "Light Wear on Metal", "", {
+    ...item,
+    extraInformation: "",
+  });
+  assert.match(afterClear, /light wear on the metal/i);
+  assert.doesNotMatch(afterClear, /some stuff cursor/i);
+  const echo = resolveShopifyExtraInformation({
+    body_html: `<p>${sell} Pickup is available in Scottsdale, and we offer both local and nationwide delivery.</p>`,
+  });
+  assert.equal(echo.known, false);
 });
 
 test("a Facettes sentence that is mostly the measurements cannot be the Shopify body", () => {
