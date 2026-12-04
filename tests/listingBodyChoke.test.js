@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { planListingCodeTags } from "../ecommerceTags.js";
 import {
+  appendIntakeNotesToDescription,
   applyListingWriteGuard,
   bodyIsWeakDump,
+  bodyOmitsCalledOutDetail,
   decideShopifyPriceWrite,
   diffShopifyWebhook,
   enforceOpeningWithoutSize,
@@ -52,6 +54,37 @@ const GARBAGE = [
     body: "Ancient Rome History of a Civilization. It is listed under Books.",
   },
 ];
+
+test("an Intake note of light wear on metal is called out and cannot be left out of the body", () => {
+  const sell =
+    "Polished gold-tone metal and a hexagonal medallion carrying the Louis Vuitton monogram make this Facettes charm something you notice on a handle. " +
+    "It hangs from its own ring, and a swivel clasp lets the monogram face out.";
+  const item = {
+    name: "Louis Vuitton Facettes Bag Charm & Key Holder",
+    notes: "Light Wear on Metal",
+  };
+  const woven = appendIntakeNotesToDescription(sell, item.notes, "", item);
+  assert.match(woven, /light wear on the metal/i);
+  assert.equal(bodyOmitsCalledOutDetail(woven, item), false);
+  const omitted = applyListingWriteGuard(
+    { bodyHtml: `<p>${sell}</p>`, price: "199.00" },
+    { title: item.name, variants: [{ id: 1, price: "199.00" }] },
+    item
+  );
+  assert.equal(omitted.patch.bodyHtml, undefined);
+  assert.equal(omitted.patch.bodyBlocked, "note_omitted");
+  assert.equal(omitted.updatedKeys.includes("price"), false);
+  const fromExtra = appendIntakeNotesToDescription(sell, "", "", {
+    ...item,
+    notes: "",
+    extraInformation: "Light Wear on Metal",
+  });
+  assert.match(
+    appendIntakeNotesToDescription(sell, "", "Light Wear on Metal", { ...item, notes: "" }),
+    /light wear on the metal/i
+  );
+  assert.match(fromExtra, /light wear on the metal/i);
+});
 
 test("a Facettes sentence that is mostly the measurements cannot be the Shopify body", () => {
   const sentence =
