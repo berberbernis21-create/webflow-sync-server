@@ -7,10 +7,8 @@ import {
 } from "../lib/shopifyIntakeImages.js";
 
 /**
- * Luxury Goods items state their size plainly. Furniture wording is unchanged.
- *
- * The same items and the same expected sentences are in Pricing Engine's
- * tests/test_luxury_size_sentence.py: both services must write the same sentence.
+ * Luxury Goods keep measurements in the dimensions footer. Furniture wording is unchanged.
+ * The same items are in Pricing Engine's tests/test_luxury_size_sentence.py.
  */
 
 const FURNITURE_WORDING =
@@ -120,13 +118,12 @@ const FURNITURE_CASES = [
   ],
 ];
 
-test("Luxury Goods items state their size plainly", () => {
+test("Luxury Goods items do not get an It measures sentence", () => {
   for (const [item, expected] of LUXURY_CASES) {
     const sentence = naturalSizeSentence(item, "");
-    assert.equal(sentence, expected, item.name);
-    assert.equal(FURNITURE_WORDING.test(sentence), false, sentence);
-    // The item shape the listing write and the mirror build gives the same sentence.
-    assert.equal(naturalSizeSentence(listingBuildItemFromRow(item), ""), expected, item.name);
+    assert.equal(sentence, "", item.name);
+    assert.ok(expected);
+    assert.equal(naturalSizeSentence(listingBuildItemFromRow(item), ""), "", item.name);
   }
 });
 
@@ -139,7 +136,7 @@ test("furniture, wall art and rug size wording is unchanged", () => {
 
 test("the luxury sentence is the same whatever the description already says", () => {
   const existing = "It measures up to any wardrobe and works in everyday rooms without feeling oversized.";
-  assert.equal(naturalSizeSentence(FUR_JACKET, existing), "It measures 22 inches wide and 33 inches tall.");
+  assert.equal(naturalSizeSentence(FUR_JACKET, existing), "");
 });
 
 test("a luxury item with no size gets no size sentence", () => {
@@ -156,20 +153,23 @@ test("snake_case row fields give the same sentence", () => {
     dim_width: 22,
     dim_height: 33,
   };
-  assert.equal(naturalSizeSentence(row, ""), "It measures 22 inches wide and 33 inches tall.");
+  assert.equal(naturalSizeSentence(row, ""), "");
 });
 
-test("fur jacket description has the plain size once and no room phrase", () => {
+test("fur jacket description offers global shipping and no measures line", () => {
   const base =
     "A vintage Canadian red fox fur jacket with a notched collar and a satin lining. " +
     "Two slash pockets sit at the hip and the fur is full and even throughout.";
   const out = finalizeListingDescription(base, FUR_JACKET, "", "");
   const product = out.replace(/\n*Dimensions:\s*[\s\S]*$/i, "").trim();
-  assert.equal(product.split("It measures 22 inches wide and 33 inches tall.").length - 1, 1);
+  assert.equal(product.includes("It measures"), false);
+  assert.ok(product.includes("We offer global shipping."));
+  assert.ok(product.includes("See our authentication commitment below."));
+  assert.equal(/nationwide/i.test(product), false);
+  assert.equal(/return policy/i.test(product), false);
+  assert.equal(product.includes("Pickup is available in Scottsdale"), false);
   assert.equal(out.includes("everyday rooms"), false);
   assert.equal(out.includes("without feeling oversized"), false);
-  // One paragraph.
   assert.equal(product.includes("\n"), false);
-  // A second pass writes the same text.
   assert.equal(finalizeListingDescription(out, FUR_JACKET, "", ""), out);
 });

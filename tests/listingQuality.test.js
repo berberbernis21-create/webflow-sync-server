@@ -153,9 +153,10 @@ test("pinned wording is unchanged", () => {
       "This is an 8 by 10 rug that anchors a seating group without feeling oversized."
     )
   );
-  assert.ok(
-    build(BUILDS["luxury-handbag"]).includes("It measures 12 inches wide, 7 inches deep, and 8.5 inches tall.")
-  );
+  const handbag = build(BUILDS["luxury-handbag"]);
+  assert.equal(handbag.includes("It measures"), false);
+  assert.ok(handbag.includes("We offer global shipping."));
+  assert.ok(handbag.includes("See our authentication commitment below."));
   assert.ok(build(BUILDS["greg-sheres-armoire"]).includes("so it works along a bedroom wall or hallway."));
 });
 

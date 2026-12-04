@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { planListingCodeTags } from "../ecommerceTags.js";
 import {
   appendIntakeNotesToDescription,
+  composeShopifyBodyHtml,
   applyListingWriteGuard,
   bodyIsWeakDump,
   bodyOmitsCalledOutDetail,
@@ -100,7 +101,8 @@ test("wear and extra information are blended into the sell paragraph, and a clea
     extraInformation: extra,
   };
   const body = appendIntakeNotesToDescription(sell, item.notes, "", item);
-  assert.match(body, /metal with light wear on the metal/i);
+  assert.match(body, /there is light wear on the metal/i);
+  assert.doesNotMatch(body, /metal with light wear on the metal/i);
   assert.doesNotMatch(body, /cursor/i);
   assert.doesNotMatch(body, /figure out/i);
   assert.doesNotMatch(body, /There is light wear on the metal\.\s+Has some stuff/i);
@@ -140,6 +142,92 @@ test("wear and extra information are blended into the sell paragraph, and a clea
     body_html: `<p>${sell} Pickup is available in Scottsdale, and we offer both local and nationwide delivery.</p>`,
   });
   assert.equal(echo.known, false);
+});
+
+const FACETTES = {
+  name: "Louis Vuitton Facettes Bag Charm & Key Holder",
+  brand: "Louis Vuitton",
+  merchType: "luxury",
+  ecommerceTags: "LG, JEWELRY, Accessories, Luxury Goods",
+  notes: "Light Wear on Metal",
+  dimWidth: 2,
+  dimDepth: 0.25,
+  dimHeight: 6,
+  weightLbs: 2,
+};
+
+const FACETTES_SELL =
+  "Gold-tone metal and a hexagonal tag with the LV monogram make this Facettes charm " +
+  "a clip for a bag or a set of keys. " +
+  "A ring holds the tag, and a swivel clasp lets the monogram turn to face out.";
+
+const FLUFF =
+  "This exquisite accessory features a striking gold-tone metal design that embodies " +
+  "the luxury and sophistication associated with Louis Vuitton. " +
+  "The Facettes Bag Charm & Key Holder showcases a distinctive hexagonal tag with the " +
+  "iconic LV logo, making it a perfect addition to elevate your handbag or keys. " +
+  "With a convenient swivel clasp, this designer keychain not only serves a practical " +
+  "purpose but also adds a touch of elegance to your everyday essentials. " +
+  "It measures 2 inches wide, 0.25 inches deep, and 6 inches tall.";
+
+const FURNITURE_CLOSING =
+  "Pickup is available in Scottsdale, and we offer both local and nationwide delivery.";
+const LUXURY_CLOSING = "See our authentication commitment below.";
+
+test("LG and furniture closings, and the intake note, stay on the right items", () => {
+  const body = appendIntakeNotesToDescription(FACETTES_SELL, FACETTES.notes, "", FACETTES);
+  const lowered = body.toLowerCase();
+  assert.match(body, /there is light wear on the metal/i);
+  assert.doesNotMatch(body, /light wear on metal/i);
+  assert.match(body, /we offer global shipping\./i);
+  assert.ok(body.includes(LUXURY_CLOSING));
+  assert.equal(/nationwide/i.test(body), false);
+  assert.equal(/return policy/i.test(body), false);
+  assert.equal(body.includes(FURNITURE_CLOSING), false);
+  assert.equal(/it measures/i.test(body), false);
+  assert.equal(/exquisite|embodies the luxury|perfect addition|touch of elegance/i.test(body), false);
+  const html = composeShopifyBodyHtml(
+    body,
+    { width: 2, depth: 0.25, height: 6, weightLbs: 2 },
+    FACETTES
+  );
+  assert.match(html, /Dimensions: Width: 2/);
+  assert.ok(html.trim().endsWith("Weight: 2 lb.</p>") || html.includes("Weight: 2 lb."));
+  assert.ok(html.lastIndexOf("Dimensions:") > html.lastIndexOf("authentication commitment"));
+
+  const furniture = appendIntakeNotesToDescription(
+    "Square legs and a tight seat give this oak side chair a spare, useful profile. It sits at a desk or a dining table.",
+    "",
+    "",
+    {
+      name: "Oak Side Chair",
+      merchType: "furniture",
+      ecommerceTags: "FH, D",
+      dimWidth: 18,
+      dimDepth: 20,
+      dimHeight: 34,
+      weightLbs: 12,
+    }
+  );
+  assert.ok(furniture.includes(FURNITURE_CLOSING));
+  assert.match(furniture, /nationwide/i);
+  assert.equal(/global/i.test(furniture), false);
+  assert.equal(furniture.includes(LUXURY_CLOSING), false);
+
+  const stripped = appendIntakeNotesToDescription(FLUFF, FACETTES.notes, "", FACETTES);
+  assert.equal(/exquisite|embodies the luxury|perfect addition|touch of elegance/i.test(stripped), false);
+  assert.equal(/with light wear on the metal design/i.test(stripped), false);
+  assert.match(stripped, /there is light wear on the metal/i);
+  assert.equal(/it measures/i.test(stripped), false);
+  assert.match(stripped, /we offer global shipping\./i);
+  assert.equal(/return policy/i.test(stripped), false);
+  const strippedHtml = composeShopifyBodyHtml(
+    stripped,
+    { width: 2, depth: 0.25, height: 6, weightLbs: 2 },
+    FACETTES
+  );
+  assert.ok(strippedHtml.includes("Weight: 2 lb."));
+  assert.ok(strippedHtml.lastIndexOf("Dimensions:") > strippedHtml.lastIndexOf("light wear"));
 });
 
 test("a Facettes sentence that is mostly the measurements cannot be the Shopify body", () => {
