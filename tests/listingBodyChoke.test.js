@@ -4,6 +4,8 @@ import { planListingCodeTags } from "../ecommerceTags.js";
 import {
   appendIntakeNotesToDescription,
   composeShopifyBodyHtml,
+  looksLikeFullMarketingBody,
+  readTraxiaNoteFromShopifyBody,
   applyListingWriteGuard,
   bodyIsWeakDump,
   bodyOmitsCalledOutDetail,
@@ -232,6 +234,19 @@ test("LG and furniture closings, and the intake note, stay on the right items", 
   );
   assert.ok(strippedHtml.includes("Weight: 2 lb."));
   assert.ok(strippedHtml.lastIndexOf("Dimensions:") > strippedHtml.lastIndexOf("light wear"));
+});
+
+test("a luxury listing that already states light wear is not read back as extra information", () => {
+  const body =
+    "Gold-tone metal, with light wear on the metal, and a hexagonal tag with the LV monogram make this Facettes charm a clip for a bag or a set of keys. " +
+    "A ring holds the tag, and a swivel clasp lets the monogram turn to face out. " +
+    "We offer global shipping. See our authentication commitment below.";
+  assert.equal(looksLikeFullMarketingBody(body), true);
+  assert.doesNotMatch(body, /there is light wear on the metal\./i);
+  assert.match(body, /light wear on the metal/i);
+  const read = readTraxiaNoteFromShopifyBody(`<p>${body}</p>`);
+  assert.equal(read.known, false);
+  assert.equal(read.reason, "full_listing");
 });
 
 test("a Facettes sentence that is mostly the measurements cannot be the Shopify body", () => {
