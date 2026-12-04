@@ -703,6 +703,7 @@ async function collapseDuplicateItemsForShopifyProduct({
   forceScan = false,
   dryRun = true,
   shopifyPrice = null,
+  slug = null,
 } = {}) {
   const want = String(shopifyProductId || "").trim();
   if (!want || !config?.token) {
@@ -712,23 +713,31 @@ async function collapseDuplicateItemsForShopifyProduct({
   let rows = indexedItemsForShopifyId(index, want);
   if (forceScan) {
     if (vertical === "furniture" && furnitureUsesEcommerceApi(config)) {
-      const scanned = await scanEcommerceCatalogForShopifyProductId(config, want, null);
-      rows = scanned.matches;
+      const scanned = await scanEcommerceCatalogForShopifyProductId(config, want, slug || null);
+      rows = scanned.matches || [];
+      for (const sibling of scanned.slugSiblings || []) {
+        if (sibling?.id && !rows.some((row) => row.id === sibling.id)) rows.push(sibling);
+      }
     } else if (config.collectionId) {
       await scanCmsCollectionForShopifyProductId(config, want);
       rows = indexedItemsForShopifyId(cmsItemIndexForConfig(config), want);
     }
   }
   const confirmed = [];
+  const skipped = [];
+  const seen = new Set();
   for (const row of rows) {
-    if (!row?.id) continue;
+    if (!row?.id || seen.has(row.id)) continue;
+    seen.add(row.id);
     let live = null;
     if (vertical === "furniture" && furnitureUsesEcommerceApi(config)) {
       live = await getWebflowEcommerceProductById(config.siteId, row.id, config.token);
     } else {
       live = await getWebflowItemById(row.id, config);
     }
-    if (live && readCmsShopifyProductId(live) === want) confirmed.push(live);
+    if (!live) continue;
+    if (readCmsShopifyProductId(live) === want) confirmed.push(live);
+    else skipped.push(cmsIdentitySummary(live));
   }
   const choice = chooseCmsItemForShopifyProduct(confirmed, want, { preferredName });
   const removed = [];
@@ -782,6 +791,7 @@ async function collapseDuplicateItemsForShopifyProduct({
     removed,
     priceAligned,
     items: confirmed.map(cmsIdentitySummary),
+    skipped,
   };
 }
 
@@ -1896,7 +1906,7 @@ async function findExistingWebflowEcommerceProduct(shopifyProductId, slug, confi
   }
 
   const scanned = await scanEcommerceCatalogForShopifyProductId(config, wantId, slugNorm);
-  if (scanned.matches.length) {
+  if (scanned.matches?.length) {
     for (const row of scanned.matches) registerFurnitureEcommerceProductInIndex(row, row.skus || []);
     const choice = chooseCmsItemForShopifyProduct(scanned.matches, wantId, {
       preferredName: productNameForFallback,
@@ -1919,9 +1929,11 @@ async function scanEcommerceCatalogForShopifyProductId(config, shopifyProductId,
   const want = String(shopifyProductId || "").trim();
   const slug = slugNorm ? String(slugNorm).trim() : "";
   if (!config?.siteId || !config?.token || (!want && !slug)) {
-    return { matches: [], slugHit: null };
+    return { matches: [], slugHit: null, slugSiblings: [] };
   }
   const matches = [];
+  const slugSiblings = [];
+  const others = [];
   let slugHit = null;
   let offset = 0;
   const limit = 100;
@@ -1940,7 +1952,7 @@ async function scanEcommerceCatalogForShopifyProductId(config, shopifyProductId,
         message: err.message,
         responseData: err.response?.data,
       });
-      return { matches, slugHit };
+      return { matches, slugHit, slugSiblings };
     }
     const raw = response.data?.products ?? response.data?.items ?? [];
     const listItems = Array.isArray(raw) ? raw : [];
@@ -1949,20 +1961,42 @@ async function scanEcommerceCatalogForShopifyProductId(config, shopifyProductId,
       const skus = listItem.skus ?? product.skus ?? [];
       const entry = { ...product, skus };
       const storedId = readCmsShopifyProductId(entry);
+      const wfSlug = String(entry.fieldData?.slug || entry.fieldData?.["shopify-slug-2"] || "").trim();
       if (want && storedId === want) {
         matches.push(entry);
         continue;
       }
-      if (!slugHit && slug) {
-        const wfSlug = String(entry.fieldData?.slug || entry.fieldData?.["shopify-slug-2"] || "").trim();
+      if (wfSlug) others.push(entry);
+      if (slug && wfSlug && (wfSlug === slug || wfSlug.startsWith(`${slug}-`))) {
+        slugSiblings.push(entry);
+      }
+      if (!slugHit && slug && wfSlug === slug) {
         const slugOk = !storedId || !want || storedId === want;
-        if (wfSlug && wfSlug === slug && slugOk) slugHit = entry;
+        if (slugOk) slugHit = entry;
       }
     }
     if (listItems.length < limit) break;
     offset += limit;
   }
-  return { matches, slugHit };
+  const bases = new Set(
+    matches
+      .map((entry) => String(entry.fieldData?.slug || entry.fieldData?.["shopify-slug-2"] || "").trim())
+      .filter(Boolean)
+  );
+  if (slug) bases.add(slug);
+  const siblingIds = new Set(slugSiblings.map((entry) => entry.id));
+  for (const entry of others) {
+    const wfSlug = String(entry.fieldData?.slug || entry.fieldData?.["shopify-slug-2"] || "").trim();
+    if (!wfSlug || siblingIds.has(entry.id)) continue;
+    for (const base of bases) {
+      if (wfSlug === base || wfSlug.startsWith(`${base}-`)) {
+        slugSiblings.push(entry);
+        siblingIds.add(entry.id);
+        break;
+      }
+    }
+  }
+  return { matches, slugHit, slugSiblings };
 }
 
 const WEBFLOW_ITEM_REF_REGEX = /^[a-f0-9]{24}$/i;
@@ -16233,6 +16267,7 @@ app.post("/sync-by-ids", async (req, res) => {
             forceScan: true,
             dryRun: req.body?.collapseDuplicateCms !== true,
             shopifyPrice: product.variants?.[0]?.price ?? null,
+            slug: product.handle || null,
           });
           if (identity.kept) {
             cache[shopifyProductId] = {
@@ -16249,6 +16284,7 @@ app.post("/sync-by-ids", async (req, res) => {
             kept: identity.kept,
             removed: identity.removed,
             items: identity.items,
+            skipped: identity.skipped,
             dryRun: req.body?.collapseDuplicateCms !== true,
           });
           if (identity.removed.length) updated++;
