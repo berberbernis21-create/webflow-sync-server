@@ -1,0 +1,195 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { planListingCodeTags } from "../ecommerceTags.js";
+import {
+  applyListingWriteGuard,
+  bodyIsWeakDump,
+  decideShopifyPriceWrite,
+  diffShopifyWebhook,
+  enforceOpeningWithoutSize,
+  mirrorWantsListingResync,
+} from "../lib/shopifyIntakeImages.js";
+
+const SOFA =
+  "Softly rounded arms and three plush seat sections give this large gray upholstered sofa " +
+  "a clean modern profile with generous, room-anchoring presence. " +
+  "Lee Industries 3 Seat Sofa is a three-cushion upholstered sofa designed for comfortable, " +
+  "full-size seating and everyday lounging.";
+
+const GARBAGE = [
+  {
+    name: "Louis Vuitton Facettes Bag Charm & Key Holder",
+    body:
+      "Louis Vuitton Facettes Bag Charm & Key Holder. On Metal. On Metal. " +
+      "It measures 2 inches wide, 0.25 inches deep, and 6 inches tall.",
+  },
+  {
+    name: "Louis Vuitton Monogram Mahina Hobo XL Vintage",
+    body:
+      "Louis Vuitton Monogram Mahina Hobo XL Vintage. On Handles. On Handles. " +
+      "It measures 13.5 inches wide, 6.5 inches deep, and 12 inches tall.",
+  },
+  {
+    name: "Vintage Copper Tinned Box W/ Lid- 6X6.5X9",
+    body:
+      "Vintage Copper Tinned Box W/ Lid. It measures 6 inches wide, 6.5 inches deep, " +
+      "and 9 inches tall, sized to display on a console.",
+  },
+  {
+    name: "Holiday at Central Park - LE Canvas By Thomas Kincaid- 38X28 (Canvas 24X20)- AS IS",
+    body: "Holiday at Central Park. It is listed under Art.",
+  },
+  {
+    name: "Threshold Faux Fig Tree- 37H",
+    body: "Threshold Faux Fig Tree. On Metal. On Metal.",
+  },
+  {
+    name: "Waterford Marquis Brookside Wine Goblets - Set of 4 - 3.5X3.5X8.5",
+    body: "It measures 3.5 inches wide, 3.5 inches deep, and 8.5 inches tall.",
+  },
+  {
+    name: "Ancient Rome History of a Civilization That Ruled the World By Liberati Bourbon",
+    body: "Ancient Rome History of a Civilization. It is listed under Books.",
+  },
+];
+
+test("garbage fallbacks are weak for every shape and cannot be the Shopify body", () => {
+  for (const row of GARBAGE) {
+    assert.equal(bodyIsWeakDump(row.body, { name: row.name }), true, row.name);
+    const guarded = applyListingWriteGuard(
+      { bodyHtml: `<p>${row.body}</p>`, price: "199", retailPrice: "199" },
+      { title: row.name, body_html: "", variants: [{ id: 1, price: "200.00" }] },
+      { name: row.name }
+    );
+    assert.equal(guarded.patch.bodyHtml, undefined, row.name);
+    assert.equal(guarded.updatedKeys.includes("bodyHtml"), false, row.name);
+    assert.equal(guarded.updatedKeys.includes("price"), false, row.name);
+  }
+});
+
+test("a strong sell paragraph is allowed and a strong Shopify body is not replaced by garbage", () => {
+  const item = { name: "Lee Industries 3 Seat Sofa - 96X36X35H", brand: "Lee Industries" };
+  assert.equal(bodyIsWeakDump(SOFA, item), false);
+  const published = applyListingWriteGuard(
+    { bodyHtml: `<p>${SOFA}</p>`, priceWrite: false, price: "3499" },
+    { title: item.name, body_html: "", variants: [{ id: 1, price: "4499.00" }] },
+    item
+  );
+  assert.match(published.patch.bodyHtml, /room-anchoring presence/);
+  assert.equal(published.updatedKeys.includes("price"), false);
+
+  const kept = applyListingWriteGuard(
+    {
+      bodyHtml:
+        "<p>Louis Vuitton Facettes Bag Charm & Key Holder. On Metal. On Metal.</p>",
+    },
+    { title: "Louis Vuitton Facettes Bag Charm & Key Holder", body_html: `<p>${SOFA}</p>` },
+    { name: "Louis Vuitton Facettes Bag Charm & Key Holder" }
+  );
+  assert.equal(kept.patch.bodyHtml, undefined);
+});
+
+test("a Shopify size change is adopted, woven into the sell copy, and the old price is not written back", () => {
+  const title = "Vintage Paolo Soleri Cast Aluminum Bell";
+  const item = {
+    name: title,
+    brand: "Paolo Soleri",
+    category: "DECOR",
+    dimWidth: 20,
+    dimDepth: 8,
+    dimHeight: 62,
+  };
+  const delta = diffShopifyWebhook({
+    product: {
+      title,
+      tags: "Width: 20, Depth: 8, Height: 62",
+      variants: [{ price: "4499.00" }],
+    },
+    intake: {
+      name: title,
+      retailPrice: 3499,
+      dimWidth: 10,
+      dimDepth: 4,
+      dimHeight: 30,
+    },
+  });
+  assert.deepEqual(delta.adopt.dims, { width: 20, depth: 8, height: 62 });
+  assert.equal(delta.adopt.price, 4499);
+  assert.equal(delta.updatedKeys.includes("price"), false);
+  assert.equal(delta.updatedKeys.includes("dims"), false);
+  assert.equal(mirrorWantsListingResync({ dimsChanged: true, priceChanged: true }), true);
+  assert.equal(mirrorWantsListingResync({ priceChanged: true }), false);
+
+  const woven = enforceOpeningWithoutSize(SOFA, item);
+  assert.match(woven, /\b20\b/);
+  assert.match(woven, /\b62\b/);
+  assert.doesNotMatch(woven, /On Metal|listed under/i);
+  assert.equal(bodyIsWeakDump(woven, item), false);
+  const published = applyListingWriteGuard(
+    { bodyHtml: `<p>${woven}</p>`, price: "3499", retailPrice: 3499 },
+    { title, body_html: `<p>${SOFA}</p>`, variants: [{ id: 1, price: "4499.00" }] },
+    item
+  );
+  assert.match(published.patch.bodyHtml, /\b20\b/);
+  assert.equal(published.updatedKeys.includes("price"), false);
+  const price = decideShopifyPriceWrite({
+    intakePrice: 3499,
+    shopifyPrice: "4499.00",
+    syncFields: ["body"],
+    shopifyPriceAt: "2026-12-04T05:18:07Z",
+  });
+  assert.equal(price.send, false);
+});
+
+test("a Shopify ecommerce tag is kept and adopted, not replaced with the old Intake tag", () => {
+  const plan = planListingCodeTags({
+    existingTags: "FH, X, Used",
+    intakeVertical: "luxury",
+    intakeLetter: "A",
+  });
+  assert.equal(plan.mode, "protect");
+  assert.equal(plan.vertical, "FH");
+  assert.equal(plan.letter, "X");
+  assert.equal(plan.add.includes("LG"), false);
+  const delta = diffShopifyWebhook({
+    product: {
+      title: "Gold Glass Cactus Ornament",
+      tags: "FH, X",
+      extraInformation: "Small chip on one arm",
+      variants: [{ price: "200.00" }],
+    },
+    intake: {
+      name: "Gold Glass Cactus Ornament",
+      retailPrice: 199,
+      notes: "old note",
+      ecommerceTags: "LG, A",
+    },
+  });
+  assert.equal(delta.adopt.extra, "Small chip on one arm");
+  assert.equal(delta.adopt.price, 200);
+  assert.deepEqual(delta.updatedKeys, []);
+});
+
+test("a webhook price change is adopted and is not in the Shopify write", () => {
+  for (const [live, stale, title] of [
+    ["200.00", 199, "Louis Vuitton Facettes Bag Charm & Key Holder"],
+    ["800.00", 799, "Holiday at Central Park - LE Canvas By Thomas Kincaid- 38X28 (Canvas 24X20)- AS IS"],
+    ["4499.00", 3499, "Vintage Paolo Soleri Cast Aluminum & Bronze Patina Bell- 20X8X62H"],
+  ]) {
+    const delta = diffShopifyWebhook({
+      product: { title, variants: [{ price: live }] },
+      intake: { name: title, retailPrice: stale },
+    });
+    assert.equal(delta.adopt.price, Number(live));
+    assert.equal(delta.updatedKeys.includes("price"), false, title);
+    assert.equal(delta.bodyOmitted, true, title);
+    assert.equal(delta.restoreListing, false, title);
+    const price = decideShopifyPriceWrite({
+      intakePrice: stale,
+      shopifyPrice: live,
+      syncFields: ["body"],
+      shopifyPriceAt: "2026-12-04T05:30:20Z",
+    });
+    assert.equal(price.send, false, title);
+  }
+});

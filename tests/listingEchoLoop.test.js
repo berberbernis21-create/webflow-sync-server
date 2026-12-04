@@ -450,7 +450,7 @@ test("a thin item with the model unavailable: one model call, then it stops", as
   }
 });
 
-test("a blank item with the model unavailable gets its recorded facts once, no filler", async () => {
+test("a blank item with the model unavailable does not publish the title sentence", async () => {
   const previousKey = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = "test-key";
   resetListingGenerationMemory();
@@ -466,8 +466,12 @@ test("a blank item with the model unavailable gets its recorded facts once, no f
     await drain();
     assert.equal(asks.length, 1);
     assert.equal(world.productPuts(), 1);
-    assert.match(world.product.body_html, /Walnut Side Chair by Baker\./);
-    assert.doesNotMatch(world.product.body_html, /straightforward piece|everyday use/i);
+    assert.doesNotMatch(
+      String(world.product.body_html || ""),
+      /Walnut Side Chair by Baker\./,
+      "the title sentence is not published when generation fails"
+    );
+    assert.doesNotMatch(String(world.product.body_html || ""), /straightforward piece|everyday use/i);
     for (let i = 0; i < 3; i += 1) {
       await post();
       await drain();
@@ -594,7 +598,7 @@ for (const identity of ["old", "new"]) {
     const world = use(putInSync(makeWorld({ identity, weightLbs: 12, row: { ...SIZED } })));
     world.product.variants[0].grams = grams(20);
     const { stamp } = await webhook(world);
-    assert.equal(stamp.resyncListing, true, "the size really differs, so the description is rebuilt");
+    assert.equal(stamp.resyncListing, true, "the new weight is adopted and the description is rebuilt");
     assert.equal(stamp.weightLbs, 20, "the new weight goes to Intake as written");
     // Intake has its own description, so the Shopify one is never copied over it.
     assert.equal("bodyHtml" in stamp, false, "the old Shopify description is not handed to Intake");
@@ -605,7 +609,7 @@ test("a width changed through a Shopify tag asks for a rebuild", async () => {
   const world = use(putInSync(makeWorld({ identity: "new", weightLbs: 12, row: { ...SIZED } })));
   world.product.tags = "FH, D, Width: 30";
   const { stamp } = await webhook(world);
-  assert.equal(stamp.resyncListing, true);
+  assert.equal(stamp.resyncListing, true, "the new width is adopted and the description is rebuilt");
   assert.equal(stamp.dimWidth, 30);
 });
 
