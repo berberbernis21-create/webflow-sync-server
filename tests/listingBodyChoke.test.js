@@ -53,6 +53,21 @@ const GARBAGE = [
   },
 ];
 
+test("a Facettes sentence that is mostly the measurements cannot be the Shopify body", () => {
+  const sentence =
+    "The faceted face catches light along a slim 6-inch drop, about 2 inches wide and a quarter-inch deep, " +
+    "so it reads as jewelry for the bag rather than a bulky fob.";
+  const item = { name: "Louis Vuitton Facettes Bag Charm & Key Holder", brand: "Louis Vuitton" };
+  assert.equal(bodyIsWeakDump(sentence, item), true);
+  const guarded = applyListingWriteGuard(
+    { bodyHtml: `<p>${sentence}</p>`, price: "199.00" },
+    { title: item.name, variants: [{ id: 1, price: "199.00" }] },
+    item
+  );
+  assert.equal(guarded.patch.bodyHtml, undefined);
+  assert.equal(guarded.updatedKeys.includes("price"), false);
+});
+
 test("garbage fallbacks are weak for every shape and cannot be the Shopify body", () => {
   for (const row of GARBAGE) {
     assert.equal(bodyIsWeakDump(row.body, { name: row.name }), true, row.name);
