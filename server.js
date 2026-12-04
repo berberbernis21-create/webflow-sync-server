@@ -98,6 +98,7 @@ import {
   ownWriteSyncSkipsGalleryCheck,
   planManualShopifyLink,
   fetchShopifyProductsByExactTitle,
+  resolveStampImageCount,
   publishShopifyProductIfDraft,
   shopifyListingPublishStatus,
   shopifyStatusUnlinks,
@@ -15520,6 +15521,41 @@ function intakeSyncHookSecretOk(req) {
  * imageUrls: optional signed Intake media/view URLs (skips Intake login when provided).
  * syncAfter: default true — run the same single-product sync path after images land.
  */
+app.get("/intake-images/image-count", async (req, res) => {
+  if (!intakeSyncHookSecretOk(req)) {
+    return res.status(401).json({ ok: false, error: "Invalid or missing X-Intake-Sync-Secret" });
+  }
+  const shopifyProductId = String(req.query.shopifyProductId || req.query.productId || "").trim();
+  if (!shopifyProductId) {
+    return res.status(400).json({ ok: false, error: "shopifyProductId is required" });
+  }
+  if (!(process.env.SHOPIFY_STORE && process.env.SHOPIFY_ACCESS_TOKEN)) {
+    return res.status(503).json({ ok: false, error: "SHOPIFY_STORE and SHOPIFY_ACCESS_TOKEN required" });
+  }
+  try {
+    const imageCount = await resolveStampImageCount({
+      shopifyProductId,
+      status: "synced",
+      log: (level, data) => webflowLog(level, data),
+    });
+    if (imageCount == null) {
+      return res.status(404).json({
+        ok: false,
+        imageCount: null,
+        error: "Shopify product image count was not available",
+      });
+    }
+    return res.json({ ok: true, shopifyProductId, imageCount });
+  } catch (err) {
+    webflowLog("warn", {
+      event: "intake_images.image_count.failed",
+      shopifyProductId,
+      message: err?.message || String(err),
+    });
+    return res.status(500).json({ ok: false, error: err?.message || "Shopify image count failed" });
+  }
+});
+
 app.post("/intake-images/ensure-by-name", async (req, res) => {
   const name = String(req.body?.name || req.body?.title || req.body?.fullName || "").trim();
   const intakeItemId = String(req.body?.intakeItemId || req.body?.itemId || "").trim() || null;

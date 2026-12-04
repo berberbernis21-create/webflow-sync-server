@@ -38,6 +38,8 @@ import {
   prepareShopifyAttachment,
   resolveIntakeShopifyTaxonomy,
   shopifyProductHasDisplayImages,
+  shopifyDisplayImageCount,
+  resolveStampImageCount,
   shopifyTitlePollIntervalMs,
   shopifyTitlePollMaxDelayMs,
   sniffImageKind,
@@ -725,6 +727,59 @@ test("a blank note drops stacked condition sentences and a test note adds none",
   assert.match(scratch, /There is a small scratch in the top right\./);
   assert.equal(/\bcrack\b/i.test(scratch), false);
   assert.equal(/excellent condition/i.test(scratch), false);
+});
+
+test("a stamp image count uses the product list, or a live read when Shopify omitted it", async () => {
+  assert.equal(
+    shopifyDisplayImageCount({
+      images: [{ src: "https://cdn.shopify.com/a.jpg" }, { src: "" }, {}],
+    }),
+    1
+  );
+  assert.equal(shopifyDisplayImageCount({ images: [] }), 0);
+  assert.equal(shopifyDisplayImageCount({ id: 9 }), null);
+
+  let reads = 0;
+  const fromList = await resolveStampImageCount({
+    status: "synced",
+    shopifyProductId: "9",
+    product: { images: [{ src: "https://cdn.shopify.com/a.jpg" }, { src: "https://cdn.shopify.com/b.jpg" }] },
+    fetchProduct: async () => {
+      reads += 1;
+      return { images: [] };
+    },
+  });
+  assert.equal(fromList, 2);
+  assert.equal(reads, 0);
+
+  const fromLive = await resolveStampImageCount({
+    status: "synced",
+    shopifyProductId: "9",
+    product: { id: 9, title: "Facettes" },
+    fetchProduct: async (id) => {
+      reads += 1;
+      assert.equal(id, "9");
+      return {
+        images: [
+          { src: "https://cdn.shopify.com/1.jpg" },
+          { src: "https://cdn.shopify.com/2.jpg" },
+          { src: "https://cdn.shopify.com/3.jpg" },
+          { src: "https://cdn.shopify.com/4.jpg" },
+        ],
+      };
+    },
+  });
+  assert.equal(fromLive, 4);
+  assert.equal(reads, 1);
+
+  const pending = await resolveStampImageCount({
+    status: "pending",
+    shopifyProductId: "9",
+    fetchProduct: async () => {
+      throw new Error("pending stamps do not read Shopify");
+    },
+  });
+  assert.equal(pending, null);
 });
 
 test("empty shopify media uploads intake photos and a listing write never deletes images", () => {
