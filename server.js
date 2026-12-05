@@ -8171,6 +8171,7 @@ async function syncSingleProductCore(product, cache, options = {}) {
     (previousContentHash && JSON.stringify(currentContentHash) === JSON.stringify(previousContentHash)) ||
     (cacheEntry?.webflowId && previousContentHash == null);
   const forceReclassify = options.forceReclassify === true;
+  const forceImages = options.forceImages === true;
   const createOnly = options.createOnly === true;
   const syncTrigger =
     options.syncTrigger ||
@@ -8416,16 +8417,25 @@ async function syncSingleProductCore(product, cache, options = {}) {
         webflowLog("info", { event: "cache.mutated", shopifyProductId, op: "repair_images", webflowId: existing.id, vertical });
         return { operation: "update", id: existing.id };
       }
-      if (vertical === "luxury" && config?.collectionId && luxuryCmsNeedsImageRepairFromShopify(product, existing)) {
+      if (
+        vertical === "luxury" &&
+        config?.collectionId &&
+        luxuryCmsNeedsImageRepairFromShopify(product, existing, { forceImages })
+      ) {
         webflowLog("info", {
           event: "sync_product.skip_unchanged.repair_missing_images",
           shopifyProductId,
           productTitle: product.title,
           webflowId: existing.id,
-          message: "Shopify has images but Luxury CMS has none; patching images",
+          shopifyImageCount: (product.images || []).filter((i) => i?.src && String(i.src).trim()).length,
+          webflowImageCount: luxuryCmsImageSlotCount(existing),
+          forceImages,
+          message: "Luxury CMS image slots missing/extra vs Shopify; patching images (clears leftovers)",
         });
         try {
-          await patchLuxuryCmsImagesFromShopify(product, existing, config);
+          await patchLuxuryCmsImagesFromShopify(product, existing, config, {
+            bustCache: forceImages,
+          });
         } catch (err) {
           webflowLog("error", {
             event: "sync_product.skip_unchanged.repair_missing_images_failed",
@@ -9847,15 +9857,24 @@ async function syncSingleProductCore(product, cache, options = {}) {
         webflowLog("info", { event: "cache.mutated", shopifyProductId, op: "repair_images", webflowId: cacheEntry.webflowId, vertical });
         return { operation: "update", id: cacheEntry.webflowId };
       }
-      if (vertical === "luxury" && cachedLuxuryItem && luxuryCmsNeedsImageRepairFromShopify(product, cachedLuxuryItem)) {
+      if (
+        vertical === "luxury" &&
+        cachedLuxuryItem &&
+        luxuryCmsNeedsImageRepairFromShopify(product, cachedLuxuryItem, { forceImages })
+      ) {
         webflowLog("info", {
           event: "sync_product.skip_early.repair_missing_images",
           shopifyProductId,
           productTitle: name,
           webflowId: cacheEntry.webflowId,
-          message: "Shopify has images but Luxury CMS has none; patching images",
+          shopifyImageCount: (product.images || []).filter((i) => i?.src && String(i.src).trim()).length,
+          webflowImageCount: luxuryCmsImageSlotCount(cachedLuxuryItem),
+          forceImages,
+          message: "Luxury CMS image slots missing/extra vs Shopify; patching images",
         });
-        await patchLuxuryCmsImagesFromShopify(product, cachedLuxuryItem, config);
+        await patchLuxuryCmsImagesFromShopify(product, cachedLuxuryItem, config, {
+          bustCache: forceImages,
+        });
         cache[shopifyProductId] = {
           hash: currentHash,
           contentHash: currentContentHash,
@@ -10145,15 +10164,24 @@ async function syncSingleProductCore(product, cache, options = {}) {
           webflowLog("info", { event: "cache.mutated", shopifyProductId, op: "repair_images", webflowId: existing.id, vertical });
           return { operation: "update", id: existing.id };
         }
-        if (vertical === "luxury" && config?.collectionId && luxuryCmsNeedsImageRepairFromShopify(product, existing)) {
+        if (
+          vertical === "luxury" &&
+          config?.collectionId &&
+          luxuryCmsNeedsImageRepairFromShopify(product, existing, { forceImages })
+        ) {
           webflowLog("info", {
             event: "sync_product.skip_webflow_unchanged.repair_missing_images",
             shopifyProductId,
             productTitle: name,
             webflowId: existing.id,
-            message: "CMS fieldData matches text but images missing; patching images",
+            shopifyImageCount: (product.images || []).filter((i) => i?.src && String(i.src).trim()).length,
+            webflowImageCount: luxuryCmsImageSlotCount(existing),
+            forceImages,
+            message: "CMS text matches but image slots missing/extra vs Shopify; patching images",
           });
-          await patchLuxuryCmsImagesFromShopify(product, existing, config);
+          await patchLuxuryCmsImagesFromShopify(product, existing, config, {
+            bustCache: forceImages,
+          });
           cache[shopifyProductId] = {
             hash: currentHash,
             contentHash: currentContentHash,
@@ -10347,15 +10375,25 @@ async function syncSingleProductCore(product, cache, options = {}) {
       webflowLog("info", { event: "cache.mutated", shopifyProductId, op: "repair_images", webflowId: existing.id, vertical });
       return { operation: "update", id: existing.id };
     }
-    if (!changed && vertical === "luxury" && config?.collectionId && luxuryCmsNeedsImageRepairFromShopify(product, existing)) {
+    if (
+      !changed &&
+      vertical === "luxury" &&
+      config?.collectionId &&
+      luxuryCmsNeedsImageRepairFromShopify(product, existing, { forceImages })
+    ) {
       webflowLog("info", {
         event: "sync_product.skip_no_changes.repair_missing_images",
         shopifyProductId,
         productTitle: name,
         webflowId: existing.id,
-        message: "Shopify snapshot unchanged but Luxury CMS has no images; patching images",
+        shopifyImageCount: (product.images || []).filter((i) => i?.src && String(i.src).trim()).length,
+        webflowImageCount: luxuryCmsImageSlotCount(existing),
+        forceImages,
+        message: "Shopify snapshot unchanged but Luxury CMS image slots missing/extra; patching images",
       });
-      await patchLuxuryCmsImagesFromShopify(product, existing, config);
+      await patchLuxuryCmsImagesFromShopify(product, existing, config, {
+        bustCache: forceImages,
+      });
       cache[shopifyProductId] = {
         hash: currentHash,
         contentHash: currentContentHash,
@@ -11133,12 +11171,15 @@ async function loadLuxuryCmsGalleryImageFieldSlugs() {
   }
 }
 
-function luxuryCmsImageFieldsFromShopifyImages(featuredImage, gallery) {
+function luxuryCmsImageFieldsFromShopifyImages(featuredImage, gallery, { clearEmpty = false } = {}) {
   const fields = {};
   if (featuredImage) fields["featured-image"] = { url: featuredImage };
+  else if (clearEmpty) fields["featured-image"] = null;
   for (let i = 0; i < LUXURY_CMS_GALLERY_IMAGE_COUNT; i++) {
+    const slug = luxuryCmsGalleryImageSlug(i + 1);
     const url = gallery?.[i];
-    if (url) fields[luxuryCmsGalleryImageSlug(i + 1)] = { url };
+    if (url) fields[slug] = { url };
+    else if (clearEmpty) fields[slug] = null;
   }
   return fields;
 }
@@ -11309,7 +11350,10 @@ async function createOrLinkLuxuryCmsItem({
   throw lastErr || new Error("Luxury CMS create failed");
 }
 
-/** Apply Shopify image URLs to luxury fieldData (featured + gallery slots). Omits empty slots (never null). */
+/**
+ * Apply Shopify image URLs to luxury fieldData (featured + gallery slots).
+ * Empty slots are set to null so Webflow PATCH clears leftovers (omit keeps old values).
+ */
 function applyLuxuryCmsImagesFromShopifyUrlList(fd, allImages) {
   const urls = allImages || [];
   const featured = urls[0] && String(urls[0]).trim();
@@ -11319,9 +11363,9 @@ function applyLuxuryCmsImagesFromShopifyUrlList(fd, allImages) {
     const slug = luxuryCmsGalleryImageSlug(slot);
     const src = urls[slot] && String(urls[slot]).trim();
     if (src) fd[slug] = { url: src };
-    else delete fd[slug];
+    else fd[slug] = null;
     // Remove legacy wrong slug if schema uses image-6-2 not image-6
-    if (slug !== `image-${slot}`) delete fd[`image-${slot}`];
+    if (slug !== `image-${slot}`) fd[`image-${slot}`] = null;
   }
   return fd;
 }
@@ -11420,9 +11464,9 @@ function buildWebflowFieldData(opts) {
     category: webflowCategory,
     slug,
   };
-  return stripNullFieldDataValues({
+  return stripNullFieldDataValuesKeepLuxuryImageNulls({
     ...base,
-    ...luxuryCmsImageFieldsFromShopifyImages(featuredImage, gallery),
+    ...luxuryCmsImageFieldsFromShopifyImages(featuredImage, gallery, { clearEmpty: true }),
     "show-on-webflow": showOnWebflow,
   });
 }
@@ -13378,25 +13422,59 @@ async function repairFurnitureEcommerceSkuPriceIfNeeded(product, existing, confi
   return true;
 }
 
-/** Shopify has images but Luxury CMS item has no featured / gallery image URLs. */
-function luxuryCmsNeedsImageRepairFromShopify(product, cmsItem) {
-  if (luxuryCmsImageSyncShouldSkip(cmsItem, product)) return false;
-  if (!shopifyProductHasDisplayImages(product)) return false;
-  return luxuryFieldDataImageUrls(cmsItem?.fieldData).length === 0;
+/** Count non-empty luxury CMS image slots (featured + image-1..12). */
+function luxuryCmsImageSlotCount(cmsItem) {
+  return luxuryFieldDataImageUrls(cmsItem?.fieldData).length;
 }
 
-/** PATCH luxury CMS item: (re)push featured-image + image-1..12 from Shopify only where URLs exist. */
-async function patchLuxuryCmsImagesFromShopify(product, existing, config) {
+/**
+ * Luxury CMS needs an image rewrite from Shopify when:
+ * - CMS has no images, or
+ * - CMS has a different slot count than Shopify (leftover IMAGE 10/11 dupes after exact-gallery), or
+ * - forceImages was requested.
+ */
+function luxuryCmsNeedsImageRepairFromShopify(product, cmsItem, { forceImages = false } = {}) {
+  if (luxuryCmsImageSyncShouldSkip(cmsItem, product)) return false;
+  if (!shopifyProductHasDisplayImages(product)) return false;
+  if (forceImages) return true;
+  const shopifyCount = (product.images || []).filter((i) => i?.src && String(i.src).trim()).length;
+  const cmsCount = luxuryCmsImageSlotCount(cmsItem);
+  if (cmsCount === 0) return true;
+  // Extra or missing CMS slots vs Shopify (omit-on-PATCH leaves leftovers forever).
+  if (cmsCount !== shopifyCount) return true;
+  return false;
+}
+
+/** Keep nulls on luxury image slugs so Webflow PATCH clears leftover gallery slots. */
+function stripNullFieldDataValuesKeepLuxuryImageNulls(fieldData) {
+  if (!fieldData || typeof fieldData !== "object") return fieldData;
+  const keep = new Set(luxuryCmsRemoteImageFieldSlugs());
+  // Also allow clearing the legacy image-6 slug when schema uses image-6-2.
+  keep.add("image-6");
+  const out = { ...fieldData };
+  for (const key of Object.keys(out)) {
+    if (out[key] == null && !keep.has(key)) delete out[key];
+  }
+  return out;
+}
+
+/** PATCH luxury CMS item: (re)push featured-image + image-1..12; null clears empty slots. */
+async function patchLuxuryCmsImagesFromShopify(product, existing, config, { bustCache = false } = {}) {
   if (!config?.collectionId || !config?.token || !existing?.id) return;
   if (!luxuryCmsGalleryImageSlugs?.length) await loadLuxuryCmsGalleryImageFieldSlugs();
-  const allImages = (product.images || []).map((img) => img?.src).filter((u) => u && String(u).trim());
+  let allImages = (product.images || []).map((img) => img?.src).filter((u) => u && String(u).trim());
   if (!allImages.length) return;
-  const fd = stripNullFieldDataValues({ ...(existing.fieldData || {}) });
-  applyLuxuryCmsImagesFromShopifyUrlList(fd, allImages);
+  if (bustCache) {
+    const token = `wf_refresh=${Date.now()}`;
+    allImages = allImages.map((src) => `${src}${src.includes("?") ? "&" : "?"}${token}`);
+  }
+  // Only send image fields — avoid rewriting unrelated CMS text in a repair pass.
+  const imageFd = {};
+  applyLuxuryCmsImagesFromShopifyUrlList(imageFd, allImages);
   const url = `https://api.webflow.com/v2/collections/${config.collectionId}/items/${existing.id}`;
   await axios.patch(
     url,
-    { fieldData: stripNullFieldDataValues(fd) },
+    { fieldData: stripNullFieldDataValuesKeepLuxuryImageNulls(imageFd) },
     { headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" } }
   );
 }
@@ -16228,6 +16306,7 @@ app.post("/sync-by-ids", async (req, res) => {
     return res.status(400).json({ error: "shopifyProductIds (array) is required" });
   }
   const forceReclassify = req.body?.forceReclassify !== false;
+  const forceImages = req.body?.forceImages === true || req.body?.force_images === true;
   const createOnly = req.body?.createOnly === true;
   const forceSwitchEmail = req.body?.forceSwitchEmail === true;
   const switchFrom = String(req.body?.previousVertical || "furniture").toLowerCase();
@@ -16236,6 +16315,7 @@ app.post("/sync-by-ids", async (req, res) => {
     event: "sync-by-ids.entry",
     count: ids.length,
     forceReclassify,
+    forceImages,
     createOnly,
     forceSwitchEmail,
   });
@@ -16303,6 +16383,7 @@ app.post("/sync-by-ids", async (req, res) => {
           duplicateEmailSentFor,
           shopifyWriteEmailSentFor,
           forceReclassify,
+          forceImages,
           createOnly,
           skipMissingFieldsAlert: true,
           syncTrigger: "sync-by-ids",
