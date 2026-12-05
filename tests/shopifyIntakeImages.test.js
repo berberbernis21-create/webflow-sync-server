@@ -809,6 +809,61 @@ test("empty shopify media uploads intake photos and a listing write never delete
   assert.equal(fields.body_html, "<p>Hi</p>");
 });
 
+test("exact Intake gallery deletes leftovers including unreadable hashes once desired set landed", () => {
+  const kept = { img: { id: 10 }, hash: "aaa", used: true };
+  const hashedOrphan = { img: { id: 11 }, hash: "bbb", used: false };
+  const unreadOrphan = { img: { id: 12 }, hash: null, used: false };
+  // Conservative path still keeps unread leftovers.
+  assert.deepEqual(
+    galleryImagesToDelete([kept, hashedOrphan, unreadOrphan], {
+      uploaded: 3,
+      moved: 0,
+    }),
+    [hashedOrphan]
+  );
+  // Exact replace after a full Intake set lands removes every unused image.
+  assert.deepEqual(
+    galleryImagesToDelete([kept, hashedOrphan, unreadOrphan], {
+      uploaded: 3,
+      moved: 0,
+      exactGallery: true,
+      desiredSatisfied: true,
+    }),
+    [hashedOrphan, unreadOrphan]
+  );
+  // Exact replace that did not finish must not wipe unread media.
+  assert.deepEqual(
+    galleryImagesToDelete([kept, hashedOrphan, unreadOrphan], {
+      uploaded: 1,
+      moved: 0,
+      exactGallery: true,
+      desiredSatisfied: false,
+    }),
+    [hashedOrphan]
+  );
+});
+
+test("normalizeCallerImageUrls dedupes and respects INTAKE_SHOPIFY_IMAGES_MAX", () => {
+  const prev = process.env.INTAKE_SHOPIFY_IMAGES_MAX;
+  process.env.INTAKE_SHOPIFY_IMAGES_MAX = "3";
+  try {
+    const urls = normalizeCallerImageUrls([
+      "https://lostfound-pricing-api.onrender.com/api/lost-and-found-intake/media/view/a/tok",
+      "https://lostfound-pricing-api.onrender.com/api/lost-and-found-intake/media/view/a/tok",
+      "https://lostfound-pricing-api.onrender.com/api/lost-and-found-intake/media/view/b/tok",
+      "https://lostfound-pricing-api.onrender.com/api/lost-and-found-intake/media/view/c/tok",
+      "https://lostfound-pricing-api.onrender.com/api/lost-and-found-intake/media/view/d/tok",
+    ]);
+    assert.equal(urls.length, 3);
+    assert.equal(urls[0].endsWith("/media/view/a/tok"), true);
+    assert.equal(urls[1].endsWith("/media/view/b/tok"), true);
+    assert.equal(urls[2].endsWith("/media/view/c/tok"), true);
+  } finally {
+    if (prev == null) delete process.env.INTAKE_SHOPIFY_IMAGES_MAX;
+    else process.env.INTAKE_SHOPIFY_IMAGES_MAX = prev;
+  }
+});
+
 test("a Shopify image is included only after it answers, and a retry can use the new URL", () => {
   const stale = "https://cdn.shopify.com/s/files/1/intake_old.jpg";
   const fresh = "https://cdn.shopify.com/s/files/1/intake_new.jpg";

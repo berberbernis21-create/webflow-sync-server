@@ -16049,9 +16049,12 @@ app.post("/intake-images/photo-added", async (req, res) => {
  */
 /**
  * Pricing Engine → sync server when Intake photo order / primary changes.
- * Body: { intakeItemId?, shopifyProductId?, name?, imageUrls: string[] }
+ * Body: { intakeItemId?, shopifyProductId?, name?, imageUrls: string[],
+ *         reorderOnly?, exactGallery? }
  * Reorders Shopify product images to match Intake order. First URL is featured.
  * reorderOnly moves images already on the product and does not rewrite the listing.
+ * exactGallery (default when not reorderOnly): match/upload/delete so media equals
+ * the Intake set exactly — use this to clean doubled / leftover Shopify images.
  */
 app.post("/intake-images/reorder", async (req, res) => {
   if (!intakeSyncHookSecretOk(req)) {
@@ -16066,6 +16069,10 @@ app.post("/intake-images/reorder", async (req, res) => {
       ? req.body.photos
       : null;
   const reorderOnly = req.body?.reorderOnly === true;
+  const exactGallery =
+    req.body?.exactGallery === true ||
+    req.body?.exact_gallery === true ||
+    (!reorderOnly && req.body?.exactGallery !== false && req.body?.exact_gallery !== false);
   if (!intakeItemId && !name && !shopifyProductId) {
     return res.status(400).json({
       ok: false,
@@ -16083,6 +16090,7 @@ app.post("/intake-images/reorder", async (req, res) => {
         name,
         imageUrls,
         reorderOnly,
+        exactGallery: reorderOnly ? false : exactGallery,
       },
       { log: (level, data) => webflowLog(level, data) }
     );
@@ -16432,7 +16440,7 @@ app.listen(PORT, () => {
     `  Intake photo-added: POST ${scheme}://${host}/intake-images/photo-added (Pricing Engine → append + stamp)`
   );
   console.log(
-    `  Intake images reorder: POST ${scheme}://${host}/intake-images/reorder (Pricing Engine → Shopify gallery order)`
+    `  Intake images reorder: POST ${scheme}://${host}/intake-images/reorder (Pricing Engine → Shopify gallery order; exactGallery cleans leftovers)`
   );
   console.log(
     `  Intake image gate: ${intakeShopifyImagesEnabled() ? "ENABLED" : "off (missing creds or INTAKE_SHOPIFY_IMAGES_ENABLED=0)"}`
