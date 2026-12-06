@@ -100,6 +100,8 @@ import {
   mirrorShopifyProductToIntake,
   mirrorShopifyProductToIntakeCoalesced,
   ownWriteSyncSkipsGalleryCheck,
+  intakeImagesReadyForChannelSync,
+  setGalleryRetryHandler,
   planManualShopifyLink,
   fetchShopifyProductsByExactTitle,
   resolveStampImageCount,
@@ -979,6 +981,297 @@ const INTAKE_WRITE_WEBHOOK_SUPPRESS_MS = Math.max(
   5_000,
   parseInt(process.env.INTAKE_WRITE_WEBHOOK_SUPPRESS_MS || "20000", 10) || 20_000
 );
+/** Quiet period after the last gallery/reorder/photo-added before one exact Shopify write (1–3s). */
+const INTAKE_GALLERY_SETTLE_MS = (() => {
+  const raw = parseInt(process.env.INTAKE_GALLERY_SETTLE_MS || "2000", 10);
+  const n = Number.isFinite(raw) ? raw : 2000;
+  return Math.min(3000, Math.max(1000, n));
+})();
+/** After gallery writes finish, short pause before Webflow/Google final align. */
+const INTAKE_GALLERY_FINAL_ALIGN_MS = (() => {
+  const raw = parseInt(process.env.INTAKE_GALLERY_FINAL_ALIGN_MS || "1200", 10);
+  const n = Number.isFinite(raw) ? raw : 1200;
+  return Math.min(3000, Math.max(400, n));
+})();
+/** Brief echo suppress during our gallery PUT — never block follow-up webhook alignment. */
+const GALLERY_ECHO_WEBHOOK_SUPPRESS_MS = (() => {
+  const raw = parseInt(process.env.GALLERY_ECHO_WEBHOOK_SUPPRESS_MS || "2000", 10);
+  const n = Number.isFinite(raw) ? raw : 2000;
+  return Math.min(3000, Math.max(800, n));
+})();
+const WEBHOOK_DEFER_MAX_MS = 3500;
+const intakeGallerySettleTimers = new Map();
+const intakeGallerySettleInflight = new Map();
+const intakeGallerySettlePending = new Map();
+const intakeGalleryFinalAlignTimers = new Map();
+/** Webhooks deferred during echo suppress or gallery in-flight — always run, never dropped. */
+const productWebhookDeferredTimers = new Map();
+
+function suppressGalleryEchoWebhook(shopifyProductId) {
+  suppressWebhookSyncForProduct(shopifyProductId, GALLERY_ECHO_WEBHOOK_SUPPRESS_MS);
+}
+
+function webhookSuppressRemainingMs(shopifyProductId) {
+  const id = String(shopifyProductId ?? "").trim();
+  const exp = categoryOnlyWebhookSuppress.get(id);
+  if (!exp) return 0;
+  return Math.max(0, exp - Date.now());
+}
+
+function intakeGalleryBusyForProduct(productId) {
+  const id = String(productId || "").trim();
+  if (!id) return false;
+  return (
+    intakeGallerySettleInflight.has(id) ||
+    intakeGallerySettleTimers.has(id) ||
+    intakeGalleryFinalAlignTimers.has(id)
+  );
+}
+
+function scheduleDeferredWebhookProductSync(shopifyProductId, triggerPath, waitMs, reason) {
+  const id = String(shopifyProductId ?? "").trim();
+  if (!id) return;
+  const wait = Math.max(300, Math.min(WEBHOOK_DEFER_MAX_MS, Number(waitMs) || 1500));
+  const prev = productWebhookDeferredTimers.get(id);
+  if (prev?.timer) clearTimeout(prev.timer);
+  const pathBase = String(triggerPath || "/webhook/products/update");
+  const timer = setTimeout(() => {
+    productWebhookDeferredTimers.delete(id);
+    webflowLog("info", {
+      event: "shopify.webhook.sync_deferred_run",
+      shopifyProductId: id,
+      reason: reason || "deferred",
+      waitMs: wait,
+    });
+    void runWebhookSingleProductSyncCoalesced(id, `${pathBase}+deferred_align`);
+  }, wait);
+  productWebhookDeferredTimers.set(id, { timer, path: pathBase, reason });
+  webflowLog("info", {
+    event: "shopify.webhook.sync_deferred",
+    shopifyProductId: id,
+    path: pathBase,
+    reason: reason || "deferred",
+    waitMs: wait,
+  });
+}
+
+function cancelDeferredWebhookProductSync(shopifyProductId) {
+  const id = String(shopifyProductId ?? "").trim();
+  const row = productWebhookDeferredTimers.get(id);
+  if (row?.timer) clearTimeout(row.timer);
+  productWebhookDeferredTimers.delete(id);
+}
+
+function gallerySettleKey(job = {}) {
+  const productId = String(job.shopifyProductId || "").trim();
+  if (productId) return productId;
+  const intakeItemId = String(job.intakeItemId || "").trim();
+  return intakeItemId ? `item:${intakeItemId}` : "";
+}
+
+function mergeGallerySettleJob(prev, next) {
+  const base = prev && typeof prev === "object" ? prev : {};
+  const incoming = next && typeof next === "object" ? next : {};
+  const reorderOnly = incoming.reorderOnly === true || base.reorderOnly === true;
+  const paths = [...new Set([...(Array.isArray(base.paths) ? base.paths : []), incoming.path].filter(Boolean))];
+  return {
+    intakeItemId: incoming.intakeItemId || base.intakeItemId || null,
+    shopifyProductId: String(incoming.shopifyProductId || base.shopifyProductId || "").trim() || null,
+    name: incoming.name || base.name || null,
+    imageUrls:
+      Array.isArray(incoming.imageUrls) && incoming.imageUrls.length
+        ? incoming.imageUrls
+        : base.imageUrls || null,
+    imageIdentities:
+      Array.isArray(incoming.imageIdentities) && incoming.imageIdentities.length
+        ? incoming.imageIdentities
+        : base.imageIdentities || null,
+    reorderOnly,
+    exactGallery: reorderOnly ? false : incoming.exactGallery !== false && base.exactGallery !== false,
+    syncAfter: incoming.syncAfter !== false && base.syncAfter !== false,
+    paths,
+  };
+}
+
+function scheduleIntakeGallerySettle(job, triggerPath) {
+  const key = gallerySettleKey(job);
+  if (!key) return { scheduled: false, coalesced: false };
+  const prev = intakeGallerySettleTimers.get(key);
+  const merged = mergeGallerySettleJob(prev?.job, { ...job, path: triggerPath });
+  if (prev?.timer) clearTimeout(prev.timer);
+  const timer = setTimeout(() => {
+    intakeGallerySettleTimers.delete(key);
+    void runIntakeGallerySettleCoalesced(key, merged);
+  }, INTAKE_GALLERY_SETTLE_MS);
+  intakeGallerySettleTimers.set(key, { timer, job: merged });
+  webflowLog("info", {
+    event: "intake_images.gallery_settle.scheduled",
+    key,
+    waitMs: INTAKE_GALLERY_SETTLE_MS,
+    shopifyProductId: merged.shopifyProductId || null,
+    intakeItemId: merged.intakeItemId || null,
+    coalesced: Boolean(prev),
+    path: triggerPath,
+  });
+  return { scheduled: true, coalesced: Boolean(prev) };
+}
+
+async function runIntakeGallerySettleCoalesced(key, job) {
+  let productId = String(job.shopifyProductId || "").trim();
+  if (intakeGallerySettleInflight.has(key)) {
+    intakeGallerySettlePending.set(
+      key,
+      mergeGallerySettleJob(intakeGallerySettlePending.get(key), job)
+    );
+    webflowLog("info", {
+      event: "intake_images.gallery_settle.coalesced",
+      key,
+      reason: "in_flight",
+    });
+    return intakeGallerySettleInflight.get(key);
+  }
+  const run = (async () => {
+    try {
+      if (productId) suppressGalleryEchoWebhook(productId);
+      const result = await handleIntakeImagesReorder(
+        {
+          intakeItemId: job.intakeItemId,
+          shopifyProductId: productId || null,
+          name: job.name,
+          imageUrls: job.imageUrls,
+          imageIdentities: job.imageIdentities,
+          reorderOnly: job.reorderOnly === true,
+          exactGallery: job.reorderOnly ? false : job.exactGallery !== false,
+          rebuildFromCurrent: true,
+        },
+        { log: (level, data) => webflowLog(level, data) }
+      );
+      productId = String(result?.shopifyProductId || productId || "").trim();
+      if (productId) {
+        suppressGalleryEchoWebhook(productId);
+        scheduleIntakeGalleryFinalAlign(productId, { ...job, shopifyProductId: productId }, result);
+      }
+      webflowLog(result?.retry ? "warn" : "info", {
+        event: result?.retry
+          ? "intake_images.gallery_settle.pending"
+          : "intake_images.gallery_settle.done",
+        key,
+        shopifyProductId: productId || null,
+        intakeItemId: job.intakeItemId || null,
+        status: result?.status || null,
+        deleted: result?.deleted ?? null,
+        uploaded: result?.uploaded ?? null,
+        moved: result?.moved ?? null,
+      });
+      return result;
+    } finally {
+      intakeGallerySettleInflight.delete(key);
+      const pending = intakeGallerySettlePending.get(key);
+      if (pending != null) {
+        intakeGallerySettlePending.delete(key);
+        setTimeout(() => {
+          void runIntakeGallerySettleCoalesced(key, pending);
+        }, Math.min(INTAKE_GALLERY_SETTLE_MS, 1500));
+      }
+    }
+  })();
+  intakeGallerySettleInflight.set(key, run);
+  return run;
+}
+
+function scheduleIntakeGalleryFinalAlign(productId, job, galleryResult = {}) {
+  if (job?.syncAfter === false) return;
+  const id = String(productId || "").trim();
+  if (!id) return;
+  const prev = intakeGalleryFinalAlignTimers.get(id);
+  if (prev?.timer) clearTimeout(prev.timer);
+  const delay = galleryResult?.retry
+    ? Math.max(INTAKE_GALLERY_SETTLE_MS, INTAKE_GALLERY_FINAL_ALIGN_MS)
+    : INTAKE_GALLERY_FINAL_ALIGN_MS;
+  const timer = setTimeout(() => {
+    intakeGalleryFinalAlignTimers.delete(id);
+    void runIntakeGalleryFinalAlign(id, job);
+  }, delay);
+  intakeGalleryFinalAlignTimers.set(id, { timer, job });
+  webflowLog("info", {
+    event: "intake_images.gallery_final_align.scheduled",
+    shopifyProductId: id,
+    waitMs: delay,
+    galleryRetry: Boolean(galleryResult?.retry),
+  });
+}
+
+async function runIntakeGalleryFinalAlign(productId, job) {
+  const id = String(productId || "").trim();
+  if (!id) return;
+  const log = (level, data) => webflowLog(level, data);
+  webflowLog("info", {
+    event: "intake_images.gallery_final_align.start",
+    shopifyProductId: id,
+    intakeItemId: job?.intakeItemId || null,
+  });
+  const verify = await handleIntakeImagesReorder(
+    {
+      intakeItemId: job?.intakeItemId || null,
+      shopifyProductId: id,
+      name: job?.name || null,
+      exactGallery: true,
+      reorderOnly: false,
+      rebuildFromCurrent: true,
+    },
+    { log }
+  );
+  if (verify?.retry) {
+    scheduleIntakeGalleryFinalAlign(id, job, verify);
+    return;
+  }
+  const ready = intakeImagesReadyForChannelSync({ ...verify, shopifyProductId: id });
+  if (!ready) {
+    webflowLog("warn", {
+      event: "intake_images.gallery_final_align.deferred",
+      shopifyProductId: id,
+      status: verify?.status || null,
+      deleted: verify?.deleted ?? null,
+    });
+    return;
+  }
+  suppressGalleryEchoWebhook(id);
+  cancelDeferredWebhookProductSync(id);
+  const paths = Array.isArray(job?.paths) && job.paths.length ? [...new Set(job.paths)] : [];
+  const pathLabel =
+    paths.length > 0 ? `${paths.join("+")}+final_align` : "/intake-images/gallery-settle+final_align";
+  try {
+    await runWebhookSingleProductSyncCoalesced(id, pathLabel, {
+      skipIntakeImageGate: ownWriteSyncSkipsGalleryCheck("gallery_reorder", verify),
+    });
+    webflowLog("info", {
+      event: "intake_images.gallery_final_align.done",
+      shopifyProductId: id,
+      path: pathLabel,
+      deleted: verify?.deleted ?? 0,
+      uploaded: verify?.uploaded ?? 0,
+    });
+  } catch (err) {
+    webflowLog("warn", {
+      event: "intake_images.gallery_final_align.failed",
+      shopifyProductId: id,
+      message: err?.message || String(err),
+    });
+  }
+}
+
+setGalleryRetryHandler((retryJob) => {
+  scheduleIntakeGallerySettle(
+    {
+      intakeItemId: retryJob.intakeItemId,
+      shopifyProductId: retryJob.shopifyProductId,
+      exactGallery: true,
+      reorderOnly: false,
+      syncAfter: true,
+    },
+    "/intake-images/gallery-retry"
+  );
+});
 
 function suppressWebhookSyncForProduct(shopifyProductId, ms = CATEGORY_ONLY_WEBHOOK_SUPPRESS_MS) {
   const id = String(shopifyProductId ?? "").trim();
@@ -10955,15 +11248,25 @@ async function syncSingleProduct(product, cache, options = {}) {
 async function runWebhookSingleProductSync(shopifyProductId, triggerPath, { skipIntakeImageGate = false } = {}) {
   const id = String(shopifyProductId ?? "").trim();
   if (!id) return;
-  // Suppress only Shopify webhook echoes — intentional /intake-images/* syncAfter still runs.
+  // Shopify webhook echoes skip the immediate pass but MUST still align (never dropped).
   const fromShopifyWebhook = /\/webhook\//i.test(String(triggerPath || ""));
+  if (fromShopifyWebhook && intakeGalleryBusyForProduct(id)) {
+    scheduleDeferredWebhookProductSync(
+      id,
+      triggerPath,
+      INTAKE_GALLERY_SETTLE_MS + INTAKE_GALLERY_FINAL_ALIGN_MS,
+      "gallery_in_flight"
+    );
+    return;
+  }
   if (fromShopifyWebhook && isWebhookSyncSuppressed(id)) {
-    webflowLog("info", {
-      event: "shopify.webhook.sync_suppressed",
-      path: triggerPath,
-      shopifyProductId: id,
-      reason: "intake_write_echo_or_category_batch",
-    });
+    const remaining = webhookSuppressRemainingMs(id);
+    scheduleDeferredWebhookProductSync(
+      id,
+      triggerPath,
+      Math.min(remaining + 300, WEBHOOK_DEFER_MAX_MS),
+      "echo_suppress"
+    );
     return;
   }
   syncRequestId = crypto.randomUUID().slice(0, 8);
@@ -15988,28 +16291,18 @@ app.post("/intake-images/ensure-by-name", async (req, res) => {
       intervalMs,
       skipListingUpdate,
     });
-    // After images land, continue Webflow / Google via the normal single-product path.
-    if (
-      syncAfter &&
-      result?.ok &&
-      result?.shopifyProductId &&
-      (result.status === "uploaded" || result.status === "skipped_has_images")
-    ) {
-      try {
-        await runWebhookSingleProductSync(
-          result.shopifyProductId,
-          "/intake-images/ensure-by-name"
-        );
-        result.syncTriggered = true;
-      } catch (err) {
-        webflowLog("warn", {
-          event: "intake_images.ensure_by_name.sync_trigger_failed",
-          shopifyProductId: result.shopifyProductId,
-          message: err?.message || String(err),
-        });
-        result.syncTriggered = false;
-        result.syncError = err?.message || String(err);
-      }
+    // After images land: one final align so Webflow/Google never stick on a half-deleted gallery.
+    if (syncAfter && intakeImagesReadyForChannelSync(result)) {
+      scheduleIntakeGalleryFinalAlign(
+        result.shopifyProductId,
+        {
+          intakeItemId: result.intakeItemId || intakeItemId,
+          syncAfter: true,
+          paths: ["/intake-images/ensure-by-name"],
+        },
+        result
+      );
+      result.syncTriggered = true;
     }
     return result;
   };
@@ -16101,9 +16394,26 @@ app.post("/intake-images/photo-added", async (req, res) => {
         120000,
         Math.max(0, parseInt(req.body?.maxWaitMs || defaultWait, 10) || 0)
       ),
+      deferGallerySettle: true,
     });
-    const status = result.ok ? 200 : result.deferred ? 202 : 422;
-    return res.status(status).json(result);
+    if (result?.shopifyProductId || intakeItemId) {
+      scheduleIntakeGallerySettle(
+        {
+          intakeItemId,
+          shopifyProductId: result?.shopifyProductId || payload.shopifyProductId,
+          name: result?.name || payload.name,
+          exactGallery: true,
+          syncAfter: true,
+        },
+        "/intake-images/photo-added"
+      );
+    }
+    const status = result.ok || result.deferredGallery ? 202 : result.deferred ? 202 : 422;
+    return res.status(status).json({
+      ...result,
+      accepted: Boolean(result.deferredGallery),
+      gallerySettleMs: INTAKE_GALLERY_SETTLE_MS,
+    });
   } catch (err) {
     webflowLog("error", {
       event: "intake_images.photo_added.error",
@@ -16160,49 +16470,53 @@ app.post("/intake-images/reorder", async (req, res) => {
   if (!(process.env.SHOPIFY_STORE && process.env.SHOPIFY_ACCESS_TOKEN)) {
     return res.status(503).json({ ok: false, error: "SHOPIFY_STORE and SHOPIFY_ACCESS_TOKEN required" });
   }
+  const syncAfter = req.body?.syncAfter !== false;
   try {
-    const result = await handleIntakeImagesReorder(
+    if (reorderOnly) {
+      const result = await handleIntakeImagesReorder(
+        {
+          intakeItemId,
+          shopifyProductId,
+          name,
+          imageUrls,
+          imageIdentities: Array.isArray(req.body?.imageIdentities)
+            ? req.body.imageIdentities
+            : null,
+          reorderOnly: true,
+          exactGallery: false,
+        },
+        { log: (level, data) => webflowLog(level, data) }
+      );
+      if (result?.shopifyProductId) {
+        suppressGalleryEchoWebhook(result.shopifyProductId);
+      }
+      const status = result.ok ? 200 : result.deferred ? 202 : 422;
+      return res.status(status).json(result);
+    }
+
+    const sched = scheduleIntakeGallerySettle(
       {
         intakeItemId,
         shopifyProductId,
         name,
         imageUrls,
         imageIdentities: Array.isArray(req.body?.imageIdentities) ? req.body.imageIdentities : null,
-        reorderOnly,
-        exactGallery: reorderOnly ? false : exactGallery,
+        exactGallery,
+        reorderOnly: false,
+        syncAfter,
       },
-      { log: (level, data) => webflowLog(level, data) }
+      "/intake-images/reorder"
     );
-    // Suppress Shopify echo webhooks from this gallery write so a products/update
-    // does not start another image pass.
-    const galleryTouched =
-      Boolean(result?.imageWrite) ||
-      Number(result?.moved) > 0 ||
-      Number(result?.uploaded) > 0 ||
-      Number(result?.deleted) > 0;
-    if (result?.shopifyProductId && (result?.ok || galleryTouched)) {
-      suppressWebhookSyncForProduct(result.shopifyProductId, 60_000);
-    }
-    // Fire-and-forget Webflow/Google sync — don't block the reorder response.
-    // reorderOnly must not run that sync: it rewrites description, tags, price, and
-    // name, and the listing path can call OpenAI.
-    if (result?.ok && result?.shopifyProductId && req.body?.syncAfter !== false && !reorderOnly) {
-      result.syncTriggered = true;
-      void runWebhookSingleProductSyncCoalesced(result.shopifyProductId, "/intake-images/reorder", {
-        skipIntakeImageGate:
-          galleryTouched || ownWriteSyncSkipsGalleryCheck("gallery_reorder", result),
-      }).catch(
-        (err) => {
-          webflowLog("warn", {
-            event: "intake_images.reorder.sync_trigger_failed",
-            shopifyProductId: result.shopifyProductId,
-            message: err?.message || String(err),
-          });
-        }
-      );
-    }
-    const status = result.ok ? 200 : result.deferred ? 202 : 422;
-    return res.status(status).json(result);
+    return res.status(202).json({
+      ok: true,
+      accepted: true,
+      coalesced: Boolean(sched.coalesced),
+      gallerySettleMs: INTAKE_GALLERY_SETTLE_MS,
+      syncAfter,
+      intakeItemId,
+      shopifyProductId,
+      exactGallery,
+    });
   } catch (err) {
     webflowLog("error", {
       event: "intake_images.reorder.error",
