@@ -374,7 +374,7 @@ test("an Intake reorder reaches Shopify with no download and no description writ
 
   // Echo: the next sync sees Shopify and Intake agree and does nothing.
   const echo = await gate(world);
-  assert.equal(echo.imageOrderAction, "noop", "our own reorder does not come back as a change");
+  assert.equal(echo.imageOrderAction, "skipped_own_write", "our own reorder does not start another image pass");
   assert.equal(world.imageGets.length - before, 0);
 });
 
