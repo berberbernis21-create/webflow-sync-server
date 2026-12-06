@@ -33,6 +33,9 @@ import {
   resolveWebsiteCategoryFromFhLgTags,
   namesEqualFull,
   normalizeCallerImageUrls,
+  galleryPhotoIdentity,
+  galleryPhotosFromUrls,
+  imageFailureIsGone,
   normalizeFullItemName,
   parseIntakeItemIdFromText,
   prepareShopifyAttachment,
@@ -129,6 +132,32 @@ test("shopifyProductHasDisplayImages requires src", () => {
     shopifyProductHasDisplayImages({ images: [{ src: "https://cdn.example/a.jpg" }] }),
     true
   );
+});
+
+test("a new signature is the same photo and a 404 is not uploaded", () => {
+  const sigA =
+    "https://bucket.s3.amazonaws.com/intake/items/photo-a.jpg?X-Amz-Signature=aaa&X-Amz-Date=1";
+  const sigB =
+    "https://bucket.s3.amazonaws.com/intake/items/photo-a.jpg?X-Amz-Signature=bbb&X-Amz-Date=2";
+  assert.equal(galleryPhotoIdentity(sigA), "key:intake/items/photo-a.jpg");
+  assert.equal(galleryPhotoIdentity(sigB), galleryPhotoIdentity(sigA));
+  const id = "11111111-1111-4111-8111-111111111111";
+  const rows = galleryPhotosFromUrls(
+    [sigA, sigB, `https://intake.example/api/lost-and-found-intake/media/view/${id}/tok?v=full`],
+    ["key:intake/items/photo-a.jpg", null, `intake:${id}`]
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].identity, "key:intake/items/photo-a.jpg");
+  assert.equal(rows[1].identity, `intake:${id}`);
+  const gone = galleryPhotosFromUrls(
+    [`https://intake.example/media/view/${id}/old`],
+    [`intake:${id}`],
+    { photos: [{ id: "22222222-2222-4222-8222-222222222222" }] }
+  );
+  assert.equal(gone.length, 0);
+  assert.equal(imageFailureIsGone(new Error("Download image HTTP 404")), true);
+  assert.equal(imageFailureIsGone(new Error("Shopify image delete HTTP 404: not found")), true);
+  assert.equal(imageFailureIsGone(new Error("timeout")), false);
 });
 
 test("normalizeCallerImageUrls absolutizes and dedupes", () => {

@@ -16167,15 +16167,21 @@ app.post("/intake-images/reorder", async (req, res) => {
         shopifyProductId,
         name,
         imageUrls,
+        imageIdentities: Array.isArray(req.body?.imageIdentities) ? req.body.imageIdentities : null,
         reorderOnly,
         exactGallery: reorderOnly ? false : exactGallery,
       },
       { log: (level, data) => webflowLog(level, data) }
     );
     // Suppress Shopify echo webhooks from this gallery write so a products/update
-    // is not read as a fresh Shopify-side reorder and written back into Intake.
-    if (result?.ok && result?.shopifyProductId) {
-      suppressWebhookSyncForProduct(result.shopifyProductId, INTAKE_WRITE_WEBHOOK_SUPPRESS_MS);
+    // does not start another image pass.
+    const galleryTouched =
+      Boolean(result?.imageWrite) ||
+      Number(result?.moved) > 0 ||
+      Number(result?.uploaded) > 0 ||
+      Number(result?.deleted) > 0;
+    if (result?.shopifyProductId && (result?.ok || galleryTouched)) {
+      suppressWebhookSyncForProduct(result.shopifyProductId, 60_000);
     }
     // Fire-and-forget Webflow/Google sync — don't block the reorder response.
     // reorderOnly must not run that sync: it rewrites description, tags, price, and
@@ -16183,7 +16189,8 @@ app.post("/intake-images/reorder", async (req, res) => {
     if (result?.ok && result?.shopifyProductId && req.body?.syncAfter !== false && !reorderOnly) {
       result.syncTriggered = true;
       void runWebhookSingleProductSyncCoalesced(result.shopifyProductId, "/intake-images/reorder", {
-        skipIntakeImageGate: ownWriteSyncSkipsGalleryCheck("gallery_reorder", result),
+        skipIntakeImageGate:
+          galleryTouched || ownWriteSyncSkipsGalleryCheck("gallery_reorder", result),
       }).catch(
         (err) => {
           webflowLog("warn", {
