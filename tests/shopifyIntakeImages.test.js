@@ -36,6 +36,8 @@ import {
   galleryPhotoIdentity,
   galleryPhotosFromUrls,
   imageFailureIsGone,
+  imageFailureIsBusy,
+  intakeImagesReadyForChannelSync,
   normalizeFullItemName,
   parseIntakeItemIdFromText,
   prepareShopifyAttachment,
@@ -869,6 +871,55 @@ test("exact Intake gallery deletes leftovers including unreadable hashes once de
       desiredSatisfied: false,
     }),
     [hashedOrphan]
+  );
+});
+
+test("imageFailureIsBusy treats HTTP 409 and mid-modify errors as busy", () => {
+  assert.equal(imageFailureIsBusy(new Error("HTTP 409 conflict")), true);
+  assert.equal(imageFailureIsBusy(new Error("Product is currently being modified")), true);
+  assert.equal(imageFailureIsBusy(new Error("HTTP 404")), false);
+});
+
+test("channel sync waits until gallery truly matches (no PR3 false skip)", () => {
+  const pid = "9824312295683";
+  assert.equal(
+    intakeImagesReadyForChannelSync({
+      ok: true,
+      shopifyProductId: pid,
+      status: "skipped_has_images",
+      imageOrderAction: "noop",
+      deleted: 0,
+      galleryCountMatched: false,
+    }),
+    false
+  );
+  assert.equal(
+    intakeImagesReadyForChannelSync({
+      ok: true,
+      shopifyProductId: pid,
+      status: "skipped_has_images",
+      imageOrderAction: "noop",
+      deleted: 3,
+    }),
+    true
+  );
+  assert.equal(
+    intakeImagesReadyForChannelSync({
+      ok: true,
+      shopifyProductId: pid,
+      status: "skipped_has_images",
+      imageOrderAction: "noop",
+      galleryCountMatched: true,
+    }),
+    true
+  );
+  assert.equal(
+    intakeImagesReadyForChannelSync({
+      shopifyProductId: pid,
+      status: "reorder_pending",
+      retry: true,
+    }),
+    false
   );
 });
 
