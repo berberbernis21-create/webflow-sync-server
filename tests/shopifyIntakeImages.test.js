@@ -39,6 +39,9 @@ import {
   imageFailureIsBusy,
   intakeImagesReadyForChannelSync,
   normalizeFullItemName,
+  shopifyTitleQueryVariants,
+  stripTitleTrailingSizeSuffix,
+  titlesMatchForPoll,
   parseIntakeItemIdFromText,
   prepareShopifyAttachment,
   resolveIntakeShopifyTaxonomy,
@@ -118,6 +121,43 @@ test("normalizeFullItemName collapses whitespace", () => {
   assert.equal(normalizeFullItemName("  Foo   Bar  "), "Foo Bar");
   assert.equal(namesEqualFull("Foo Bar", "foo  bar"), true);
   assert.equal(namesEqualFull("Chair IV", "Chair V"), false);
+});
+
+test("normalizeFullItemName folds curly apostrophes and dashes", () => {
+  const curly = "Lahaina Printmakers Gray\u2019s Atlas Antique Map of Arizona & New Mexico- 26X23.5";
+  const straight = "Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico- 26X23.5";
+  assert.equal(normalizeFullItemName(curly), straight);
+  assert.equal(namesEqualFull(curly, straight), true);
+  assert.equal(namesEqualFull("Foo\u2013Bar", "Foo-Bar"), true);
+});
+
+test("shopifyTitleQueryVariants covers curly and straight apostrophe", () => {
+  const curly = "Gray\u2019s Atlas";
+  const variants = shopifyTitleQueryVariants(curly);
+  assert.ok(variants.includes("Gray's Atlas"));
+  assert.ok(variants.includes("Gray\u2019s Atlas"));
+  assert.ok(variants.length >= 2);
+});
+
+test("stripTitleTrailingSizeSuffix drops 2D art dims for Traxia title poll", () => {
+  const intake =
+    "Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico- 26X23.5";
+  assert.equal(
+    stripTitleTrailingSizeSuffix(intake),
+    "Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico"
+  );
+  const variants = shopifyTitleQueryVariants(intake);
+  assert.ok(
+    variants.includes("Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico")
+  );
+});
+
+test("titlesMatchForPoll links Intake size suffix to Shopify title without dims", () => {
+  const intake =
+    "Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico- 26X23.5";
+  const shopify = "Lahaina Printmakers Gray's Atlas Antique Map of Arizona & New Mexico";
+  assert.equal(titlesMatchForPoll(intake, shopify), true);
+  assert.equal(titlesMatchForRelink(intake, shopify), false);
 });
 
 test("parseIntakeItemIdFromText finds item.html id", () => {
