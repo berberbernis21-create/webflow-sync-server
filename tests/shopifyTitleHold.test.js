@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import axios from "axios";
 import {
   buildListingProsePrompt,
+  decideShopifyTitleWrite,
   ensureRestorationHardware,
   finalizeListingDescription,
   handleIntakeListingUpdate,
+  rememberWebhookFacts,
   resetListingUpdateCoalesceForTests,
+  resetOwnListingWriteForTests,
   scalePresenceHint,
   shopifyTitleIsNewerThanIntake,
   snapshotHash,
@@ -25,6 +28,9 @@ const ITEM_ID = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const PRODUCT_ID = "9301";
 const TRAXIA_TITLE = "RH Salvaged Wood Oversized Mirror - 90X56H";
 const STALE_INTAKE_NAME = "RH Salvaged Wood Oversized Mirror0 9056";
+const SHOPIFY_AT = "2026-12-13T20:00:00Z";
+const INTAKE_NEWER = "2026-12-13T20:00:01Z";
+const INTAKE_OLDER = "2026-12-13T19:59:59Z";
 const BASE =
   "Salvaged wood oversized wall mirror in a rustic style. The oversized scale works well as a full-length mirror and suits larger wall spans where you want a substantial frame presence.";
 
@@ -34,7 +40,7 @@ process.env.INTAKE_SESSION_COOKIE = "session=test";
 process.env.INTAKE_API_BASE = "https://intake.hold.test";
 delete process.env.INTAKE_SYNC_HOOK_SECRET;
 
-function arm({ liveTitle = TRAXIA_TITLE, liveTags = "" } = {}) {
+function arm({ liveTitle = TRAXIA_TITLE, liveTags = "", updatedAt = SHOPIFY_AT, price = "0.00" } = {}) {
   const state = {
     calls: [],
     product: {
@@ -43,7 +49,8 @@ function arm({ liveTitle = TRAXIA_TITLE, liveTags = "" } = {}) {
       body_html: "",
       tags: liveTags,
       status: "draft",
-      variants: [{ id: 601, sku: "TDHXQX", price: "0.00" }],
+      updated_at: updatedAt,
+      variants: [{ id: 601, sku: "TDHXQX", price }],
     },
   };
   const reply = (config, status, data) => ({ data, status, statusText: String(status), headers: {}, config, request: {} });
@@ -70,6 +77,7 @@ function arm({ liveTitle = TRAXIA_TITLE, liveTags = "" } = {}) {
     state.calls.filter((c) => c.shopify && c.method === "PUT" && c.path === `/products/${PRODUCT_ID}.json`);
   resetShopifyThrottleForTests();
   resetListingUpdateCoalesceForTests();
+  resetOwnListingWriteForTests();
   return state;
 }
 
@@ -106,22 +114,50 @@ function fullPayload(extra = {}) {
   };
 }
 
-test("shopifyTitleIsNewerThanIntake: truth table", () => {
+test("decideShopifyTitleWrite: last-write-wins truth table", () => {
   const live = TRAXIA_TITLE;
-  const base = { liveTitle: live, intakeName: STALE_INTAKE_NAME };
-  // No marker from Pricing Engine: old behavior, never held.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base }), false);
-  // Never synced before and Shopify differs: Shopify wins.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, snapshotTitle: "none" }), true);
-  // Shopify moved since the last sync: Shopify wins.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, snapshotTitle: snapshotHash("Some older title") }), true);
-  // Shopify has not moved since the last sync: this is an Intake edit, write it.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, snapshotTitle: snapshotHash(live) }), false);
-  // Same title in both places: nothing to hold.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, intakeName: live, snapshotTitle: "none" }), false);
-  // An explicit name edit or a rename always writes.
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, snapshotTitle: "none", syncFields: ["name"] }), false);
-  assert.equal(shopifyTitleIsNewerThanIntake({ ...base, snapshotTitle: "none", priorName: "Old" }), false);
+  const base = { liveTitle: live, intakeName: STALE_INTAKE_NAME, shopifyTitleAt: SHOPIFY_AT };
+  // No marker / non-explicit: Shopify wins.
+  assert.equal(decideShopifyTitleWrite({ ...base }).send, false);
+  assert.equal(decideShopifyTitleWrite({ ...base, snapshotTitle: "none" }).send, false);
+  assert.equal(decideShopifyTitleWrite({ ...base, snapshotTitle: snapshotHash("old") }).send, false);
+  // Explicit name edit without clock: hold (stale concurrent path).
+  assert.equal(
+    decideShopifyTitleWrite({ ...base, syncFields: ["name"] }).reason,
+    "no_intake_name_time"
+  );
+  // Explicit name edit older than Shopify webhook: hold.
+  assert.equal(
+    decideShopifyTitleWrite({
+      ...base,
+      syncFields: ["name"],
+      nameEditedAt: INTAKE_OLDER,
+    }).send,
+    false
+  );
+  // Explicit name edit newer than Shopify: Intake wins.
+  assert.equal(
+    decideShopifyTitleWrite({
+      ...base,
+      syncFields: ["name"],
+      nameEditedAt: INTAKE_NEWER,
+    }).send,
+    true
+  );
+  // Same title: nothing to send.
+  assert.equal(decideShopifyTitleWrite({ ...base, intakeName: live }).send, false);
+  // Shopify blank: Intake may fill.
+  assert.equal(decideShopifyTitleWrite({ intakeName: live, liveTitle: "" }).send, true);
+  // shopifyTitleIsNewerThanIntake mirrors hold = !send when titles differ.
+  assert.equal(shopifyTitleIsNewerThanIntake({ ...base }), true);
+  assert.equal(
+    shopifyTitleIsNewerThanIntake({
+      ...base,
+      syncFields: ["name"],
+      nameEditedAt: INTAKE_NEWER,
+    }),
+    false
+  );
 });
 
 test("a full write with a stale Intake name leaves the Traxia title alone", async () => {
@@ -144,18 +180,125 @@ test("the same write still lands the body and heals the empty tags", async () =>
   assert.match(String(sent.tags || ""), /FH/);
 });
 
-test("an Intake name edit still reaches Shopify", async () => {
+test("an Intake name edit newer than Shopify still reaches Shopify", async () => {
   const backend = arm();
   await handleIntakeListingUpdate(
-    fullPayload({ snapshotTitle: "none", syncFields: ["name", "body"], name: TRAXIA_TITLE + " NEW" })
+    fullPayload({
+      snapshotTitle: "none",
+      syncFields: ["name", "body"],
+      name: TRAXIA_TITLE + " NEW",
+      nameEditedAt: INTAKE_NEWER,
+    })
   );
   assert.equal(backend.product.title, TRAXIA_TITLE + " NEW");
 });
 
-test("without the marker the server behaves as before", async () => {
+test("an Intake name edit older than Shopify is held (stale concurrent path)", async () => {
   const backend = arm();
-  await handleIntakeListingUpdate(fullPayload());
-  assert.equal(backend.product.title, STALE_INTAKE_NAME);
+  const result = await handleIntakeListingUpdate(
+    fullPayload({
+      syncFields: ["name", "body"],
+      name: STALE_INTAKE_NAME,
+      nameEditedAt: INTAKE_OLDER,
+    })
+  );
+  assert.equal(result.titleHeld, true);
+  for (const put of backend.puts()) assert.equal(put.body.product.title, undefined);
+  assert.equal(backend.product.title, TRAXIA_TITLE);
+});
+
+test("without the marker a stale Intake name still leaves the live Shopify title alone", async () => {
+  const backend = arm();
+  const result = await handleIntakeListingUpdate(fullPayload());
+  assert.equal(result.titleHeld, true);
+  for (const put of backend.puts()) assert.equal(put.body.product.title, undefined);
+  assert.equal(backend.product.title, TRAXIA_TITLE);
+});
+
+test("Grid wall art: webhook title+price win over stale Intake name on unscoped listing-update", async () => {
+  const GRID = "Gold Metal Grid Wall Art- 36X30H";
+  const CRISS = "Gold Metal Criss Cross Wall Art- 36X30H";
+  const backend = arm({ liveTitle: GRID, price: "29.00" });
+  const result = await handleIntakeListingUpdate({
+    ...fullPayload({ name: CRISS }),
+    intakeItem: {
+      ...fullPayload().intakeItem,
+      name: CRISS,
+      retailPrice: 29,
+    },
+  });
+  assert.equal(result.titleHeld, true);
+  for (const put of backend.puts()) {
+    assert.equal(put.body.product.title, undefined);
+    assert.equal(put.body.product.variants, undefined);
+  }
+  assert.equal(backend.product.title, GRID);
+  assert.equal(backend.product.variants[0].price, "29.00");
+});
+
+test("Grid wall art: syncFields name without newer clock still cannot stomp webhook", async () => {
+  const GRID = "Gold Metal Grid Wall Art- 36X30H";
+  const CRISS = "Gold Metal Criss Cross Wall Art- 36X30H";
+  const backend = arm({ liveTitle: GRID, price: "29.00" });
+  rememberWebhookFacts(PRODUCT_ID, {
+    title: GRID,
+    price: 29,
+    updatedAt: SHOPIFY_AT,
+  });
+  const result = await handleIntakeListingUpdate(
+    fullPayload({
+      name: CRISS,
+      syncFields: ["name", "body"],
+      nameEditedAt: INTAKE_OLDER,
+    })
+  );
+  assert.equal(result.titleHeld, true);
+  for (const put of backend.puts()) assert.equal(put.body.product.title, undefined);
+  assert.equal(backend.product.title, GRID);
+});
+
+test("ensure-by-name scoped body heal never sends title or price", async () => {
+  const GRID = "Gold Metal Grid Wall Art- 36X30H";
+  const CRISS = "Gold Metal Criss Cross Wall Art- 36X30H";
+  const backend = arm({ liveTitle: GRID, price: "29.00" });
+  backend.product.body_html = "";
+  const result = await handleIntakeListingUpdate({
+    intakeItemId: ITEM_ID,
+    shopifyProductId: PRODUCT_ID,
+    name: GRID,
+    snapshotTitle: "none",
+    syncFields: ["body", "tags", "dims"],
+    description: BASE,
+    replaceBody: true,
+    rewriteBody: true,
+    allowOpenAi: false,
+    ecommerceTags: "",
+    merchType: "furniture",
+    websiteCategory: "A",
+    category: "WALL ART",
+    brand: "",
+    intakeItem: {
+      id: ITEM_ID,
+      name: CRISS,
+      description: BASE,
+      retailPrice: 19,
+      ecommerceTags: "",
+      merchType: "furniture",
+      websiteCategory: "A",
+      category: "WALL ART",
+      dimWidth: 36,
+      dimDepth: 1,
+      dimHeight: 30,
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.notEqual(result.titleHeld, true);
+  for (const put of backend.puts()) {
+    assert.equal(put.body.product.title, undefined);
+    assert.equal(put.body.product.variants, undefined);
+  }
+  assert.equal(backend.product.title, GRID);
+  assert.equal(backend.product.variants[0].price, "29.00");
 });
 
 test("RH is expanded only as a whole word in the name", () => {
