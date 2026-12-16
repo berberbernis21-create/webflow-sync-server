@@ -11,6 +11,7 @@ import {
   parseSetCountFromTitle,
   parseDimsFromTitle,
   describeStackConfirmNeed,
+  isLocalThreePersonJob,
 } from "../lib/freightPalletize.js";
 import { validateFreightQuoteRequest } from "../lib/freightQuoteValidation.js";
 import {
@@ -19,6 +20,8 @@ import {
 } from "../lib/freightQuoteEmail.js";
 import { absoluteHttpsImageUrl, SHOP_ALL_URL } from "../lib/listingTitleDisplay.js";
 import { generateLocalSignPdf } from "../lib/freightLocalSignPdf.js";
+import sharp from "sharp";
+import { fetchSignPdfThumbJpeg } from "../lib/freightSignPdfImages.js";
 import { buildManualReviewReasons } from "../lib/freightLocalEstimate.js";
 import { isAllowedConsignmentOrigin } from "../lib/consignmentCors.js";
 import {
@@ -1722,4 +1725,184 @@ test("enrichSubmissionItemMedia marks listing_off_site on 404 for store_sale", a
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+
+// ---- 3-person sign PDF: banner note + item thumbnail -----------------------------------
+const SIGN_IMG_URL = "https://cdn.prod.website-files.com/test/wardrobe.webp";
+const SIGN_BAD_URL = "https://cdn.prod.website-files.com/test/missing.webp";
+
+async function signTestImageFetch() {
+  const webp = await sharp({
+    create: { width: 300, height: 400, channels: 3, background: "#8d6038" },
+  })
+    .webp()
+    .toBuffer();
+  return async (url) =>
+    url === SIGN_IMG_URL
+      ? new Response(webp, { status: 200, headers: { "content-type": "image/webp" } })
+      : new Response("nope", { status: 404 });
+}
+
+function signThreePersonCtx(imageFetch, over = {}) {
+  const items = [
+    {
+      title: "Custom SW Wardrobe Cabinet- 63X24X80H",
+      width: 63,
+      depth: 24,
+      height: 80,
+      weight: 350,
+      quantity: 1,
+      image_url: over.image_url ?? SIGN_IMG_URL,
+    },
+  ];
+  const v = validateFreightQuoteRequest(
+    localDeliveryBody({ items, access: { stairs: true, stair_flights: 1 } })
+  );
+  assert.equal(v.ok, true);
+  const localEstimate = calculateLocalRouteEstimate(31, {
+    itemCount: 1,
+    access: v.submission.access,
+    items: v.submission.items,
+    distanceMiles: 16.7,
+    stairFlights: 1,
+  });
+  return {
+    submission: v.submission,
+    ctx: {
+      requestId: "t-3p",
+      route: { drive_minutes: 31, distance_miles: 16.7 },
+      localEstimate,
+      imageFetch,
+    },
+  };
+}
+
+function pdfImageCount(buf) {
+  return (buf.toString("latin1").match(/\/Subtype\s*\/Image\b/g) || []).length;
+}
+
+test("isLocalThreePersonJob reuses the email crew-size rule", () => {
+  assert.equal(isLocalThreePersonJob({ oversize_confirm: true }, {}), true);
+  assert.equal(isLocalThreePersonJob({}, { extra_people: 1 }), true);
+  assert.equal(isLocalThreePersonJob({}, { extra_people: 2 }), false);
+  assert.equal(isLocalThreePersonJob({}, {}), false);
+  assert.equal(isLocalThreePersonJob(null, null), false);
+});
+
+test("sign PDF: 3-person job shows banner note, quoted rate, and an item thumbnail", async () => {
+  const imageFetch = await signTestImageFetch();
+  const { submission, ctx } = signThreePersonCtx(imageFetch);
+  assert.equal(ctx.localEstimate.oversize_confirm, true);
+  const buf = await generateLocalSignPdf(submission, ctx);
+  const ops = pdfOps(buf);
+  const banner = pdfFind(ops, "Local Arizona delivery");
+  const note = pdfFind(ops, "Quoted for 3-person job");
+  const items = pdfFind(ops, "ITEMS");
+  const cap = pdfFind(ops, "Custom SW Wardrobe Cabinet- 63X24X80H");
+  assert.ok(banner && note && items && cap);
+  assert.match(banner.text, /\(\$130\/hr\)/, "banner shows the rate the quote used");
+  assert.doesNotMatch(banner.text, /\(\$95\/hr\)/);
+  assert.ok(Math.abs(note.y - banner.y) < 3, "note shares the banner line when it fits");
+  assert.ok(note.x > banner.x + 200, "note sits in the empty right side of the banner");
+  assert.ok(pdfFind(ops, "Final may be lower"), "rate panel keeps the two-person caveat");
+
+  // Thumbnail present; compare image count against a no-image render.
+  const noImg = await generateLocalSignPdf(
+    signThreePersonCtx(imageFetch, { image_url: "" }).submission,
+    signThreePersonCtx(imageFetch, { image_url: "" }).ctx
+  );
+  assert.equal(pdfImageCount(buf), pdfImageCount(noImg) + 1, "one thumbnail embedded");
+  // The thumbnail caption (second occurrence of the title) sits below the item line.
+  const titleHits = ops.filter((op) => op.text.includes("Custom SW Wardrobe Cabinet- 63X24X80H"));
+  assert.ok(titleHits.length >= 2, "item line + thumbnail caption");
+  const itemLine = titleHits.reduce((a, b) => (a.y > b.y ? a : b));
+  const caption = titleHits.reduce((a, b) => (a.y < b.y ? a : b));
+  assert.ok(itemLine.y - caption.y > 90, "thumbnail caption is a full thumbnail below the item line");
+  const pages = (buf.toString("latin1").match(/\/Type\s*\/Page\b/g) || []).length;
+  assert.ok(pages >= 1 && pages <= 2);
+});
+
+test("sign PDF: normal job is unchanged (no note, no thumbnail, $95/hr)", async () => {
+  const imageFetch = await signTestImageFetch();
+  const v = validateFreightQuoteRequest(
+    localDeliveryBody({
+      items: [{ title: "Chair", width: 20, depth: 20, height: 30, weight: 40, quantity: 1, image_url: SIGN_IMG_URL }],
+    })
+  );
+  const ctx = {
+    requestId: "t-normal",
+    route: { drive_minutes: 23, distance_miles: 8.9 },
+    localEstimate: calculateLocalRouteEstimate(23, { itemCount: 1, access: v.submission.access, items: v.submission.items }),
+    imageFetch,
+  };
+  assert.equal(isLocalThreePersonJob(ctx.localEstimate, v.submission.access), false);
+  const buf = await generateLocalSignPdf(v.submission, ctx);
+  const ops = pdfOps(buf);
+  assert.equal(pdfFind(ops, "Quoted for 3-person job"), null);
+  assert.match(pdfFind(ops, "Local Arizona delivery").text, /\(\$95\/hr\)/);
+  assert.equal(pdfFind(ops, "Final may be lower"), null);
+  assert.equal(ops.filter((op) => op.text.includes("Chair")).length, 1, "no thumbnail caption");
+  const baseline = await generateLocalSignPdf(
+    validateFreightQuoteRequest(localDeliveryBody({ items: [{ title: "Chair", width: 20, depth: 20, height: 30, weight: 40, quantity: 1 }] })).submission,
+    { ...ctx, imageFetch: undefined }
+  );
+  assert.equal(pdfImageCount(buf), pdfImageCount(baseline), "no extra images on a normal job");
+});
+
+test("sign PDF: 3-person job with a failing image URL omits the thumbnail cleanly", async () => {
+  const imageFetch = await signTestImageFetch();
+  const { submission, ctx } = signThreePersonCtx(imageFetch, { image_url: SIGN_BAD_URL });
+  const buf = await generateLocalSignPdf(submission, ctx);
+  const ops = pdfOps(buf);
+  assert.ok(pdfFind(ops, "Quoted for 3-person job"), "banner note still shows");
+  assert.equal(
+    ops.filter((op) => op.text.includes("Custom SW Wardrobe Cabinet- 63X24X80H")).length,
+    1,
+    "no orphan thumbnail caption"
+  );
+  const noImg = signThreePersonCtx(imageFetch, { image_url: "" });
+  assert.equal(
+    pdfImageCount(buf),
+    pdfImageCount(await generateLocalSignPdf(noImg.submission, noImg.ctx))
+  );
+  // A fetch that throws / hangs must not crash or stall the PDF.
+  const slow = signThreePersonCtx(() => new Promise(() => {}));
+  slow.ctx.imageTimeoutMs = 150;
+  const t0 = Date.now();
+  const slowBuf = await generateLocalSignPdf(slow.submission, slow.ctx);
+  assert.ok(slowBuf.length > 500);
+  assert.ok(Date.now() - t0 < 4000, "hung image fetch does not block the PDF");
+  const boom = signThreePersonCtx(async () => {
+    throw new Error("network down");
+  });
+  assert.ok((await generateLocalSignPdf(boom.submission, boom.ctx)).length > 500);
+});
+
+test("sign PDF image fetch: converts webp, rejects unsafe / oversize / bad data", async () => {
+  const imageFetch = await signTestImageFetch();
+  const jpeg = await fetchSignPdfThumbJpeg(SIGN_IMG_URL, { fetchImpl: imageFetch });
+  assert.ok(jpeg && jpeg[0] === 0xff && jpeg[1] === 0xd8, "webp converted to JPEG for PDFKit");
+  assert.equal(await fetchSignPdfThumbJpeg(SIGN_BAD_URL, { fetchImpl: imageFetch }), null);
+  assert.equal(await fetchSignPdfThumbJpeg("", { fetchImpl: imageFetch }), null);
+  assert.equal(
+    await fetchSignPdfThumbJpeg("https://127.0.0.1/x.jpg", { fetchImpl: imageFetch }),
+    null,
+    "private hosts are blocked"
+  );
+  assert.equal(
+    await fetchSignPdfThumbJpeg(SIGN_IMG_URL, { fetchImpl: imageFetch, maxBytes: 50 }),
+    null,
+    "size cap enforced"
+  );
+  const junk = async () => new Response("not an image", { status: 200 });
+  assert.equal(await fetchSignPdfThumbJpeg(SIGN_IMG_URL, { fetchImpl: junk }), null);
+  let hops = 0;
+  const redirect = async (url) => {
+    if (hops++ === 0) {
+      return new Response(null, { status: 302, headers: { location: "/real.webp" } });
+    }
+    return imageFetch(SIGN_IMG_URL);
+  };
+  assert.ok(await fetchSignPdfThumbJpeg(SIGN_IMG_URL, { fetchImpl: redirect }), "follows redirects");
 });
