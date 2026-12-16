@@ -1286,7 +1286,7 @@
     });
     $$(".lf-pickup-only").forEach(el=>{el.hidden=!pickup});
 
-    // Local/pickup use the Disassembly & Reassembly radio block — never show the old checkbox too.
+    // Local/pickup use the Prep Work & Wrapping radio block — never show the old checkbox too.
     if($("#lfDisassemblyWrap")){
       $("#lfDisassemblyWrap").hidden=!nationwide;
       if(!nationwide&&$("#lfDisassembly"))$("#lfDisassembly").checked=false;
@@ -1841,14 +1841,14 @@
     if(a.room_placement)flags.push(isPickup?"carry-out from room / inside":"room placement");
     if(a.unpacking_or_debris_removal)flags.push("unpacking / debris removal");
     if(a.assembly_required==="yes"||a.assembly_required==="no"||a.assembly_required==="idk"){
-      if(a.assembly_required==="idk")flags.push("disassembly & reassembly: Not sure");
-      else if(a.assembly_required==="no")flags.push("disassembly & reassembly: no");
+      if(a.assembly_required==="idk")flags.push("prep & wrapping: Not sure");
+      else if(a.assembly_required==="no")flags.push("prep & wrapping: within 15 minutes");
       else if(a.assembly_over_15==="yes"){
         const mins=Math.max(0,Math.floor(Number(a.assembly_extra_minutes)||0));
         const total=mins>0?15+mins:0;
-        flags.push(total>0?"disassembly & reassembly: "+total+" minutes":"disassembly & reassembly: yes");
-      }else if(a.assembly_over_15==="idk")flags.push("disassembly & reassembly: Not sure");
-      else flags.push("disassembly & reassembly: within 15 minutes");
+        flags.push(total>0?"prep & wrapping: "+total+" minutes":"prep & wrapping: longer than 15 minutes");
+      }else if(a.assembly_over_15==="idk")flags.push("prep & wrapping: Not sure");
+      else flags.push("prep & wrapping: within 15 minutes");
     }else if(a.disassembly_or_assembly){
       flags.push(isPickup?"disassembly may be required":"assembly or disassembly");
     }
@@ -2042,13 +2042,13 @@
       const assemblyRequired=Boolean(preview?.local_estimate?.assembly_required??est?.assembly_required);
       const assemblyOver60=Boolean(preview?.local_estimate?.assembly_confirm_over_60??est?.assembly_confirm_over_60);
       const assemblyNote=assemblyFee>0&&assemblyMins>0&&assemblyTotal>0
-        ?'<p class="lf-drive-stats"><strong>Additional Disassembly &amp; Reassembly Time | '+assemblyMins+' Minutes</strong></p>'+
-          '<p class="lf-drive-stats" style="margin-top:2px;"><strong>Total Disassembly &amp; Reassembly Time | '+assemblyTotal+' Minutes</strong></p>'
+        ?'<p class="lf-drive-stats"><strong>Additional Prep &amp; Wrapping Time | '+assemblyMins+' Minutes</strong></p>'+
+          '<p class="lf-drive-stats" style="margin-top:2px;"><strong>Total Prep &amp; Wrapping Time | '+assemblyTotal+' Minutes</strong></p>'
         :assemblyRequired
-          ?'<p class="lf-drive-stats">Disassembly &amp; reassembly needed (within 15 minutes with wrapping/prep — no extra charge).</p>'
+          ?'<p class="lf-drive-stats">Prep work &amp; wrapping within 15 minutes — no extra charge.</p>'
           :"";
       const assemblyFlag=assemblyOver60
-        ?'<p class="lf-estimate-banner warn"><strong>Confirm disassembly &amp; reassembly time with the customer.</strong> Extra time over 60 minutes was entered and increases cost.</p>'
+        ?'<p class="lf-estimate-banner warn"><strong>Confirm prep &amp; wrapping time with the customer.</strong> Extra time over 60 minutes was entered and increases cost.</p>'
         :"";
       const stairNote="";
       const extraPeople=Number(payload.access.extra_people)||0;
@@ -2501,7 +2501,13 @@
       return;
     }
     const required=$('input[name="lf_assembly_required"]:checked')?.value||"";
-    if(overWrap)overWrap.hidden=required!=="yes";
+    // The top question now asks "will it take longer than 15 minutes?", so Yes already means
+    // over-15: record it (same payload value as before) and skip the old duplicate follow-up.
+    if(required==="yes"){
+      const overYes=$('input[name="lf_assembly_over15"][value="yes"]');
+      if(overYes)overYes.checked=true;
+    }
+    if(overWrap)overWrap.hidden=true;
     if(required!=="yes"){
       $$('input[name="lf_assembly_over15"]').forEach(r=>{r.checked=false});
       if(extraInput)extraInput.value="";

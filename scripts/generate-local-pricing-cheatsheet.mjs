@@ -239,21 +239,18 @@ async function buildPdf() {
   bullet(doc, "Multi-item only starts on the 3rd piece.");
   bullet(doc, "A piece can stack surcharges (e.g. large sofa + heavy safe = +$20 on that piece).");
 
-  sectionTitle(doc, "Disassembly & reassembly (local delivery + pickup)");
+  sectionTitle(doc, "Prep Work & Wrapping (disassembly/assembly) — local delivery + pickup");
   body(
     doc,
-    "Asked on the local/pickup form (job-level). First 15 minutes of disassembly/reassembly with wrapping/prep is included in the base route — no extra charge. Only minutes entered BEYOND that 15 are billable."
+    "Asked on the local/pickup form (job-level). First 15 minutes of prep work, wrapping, and disassembly/assembly is included in the base route — no extra charge. Only minutes entered BEYOND that 15 are billable."
   );
   drawTable(
     doc,
-    ["Customer answers", "Price", "What customer sees"],
+    ["Will prep/wrapping take longer than 15 min?", "Price", "What customer sees"],
     [
-      ["No", "$0", "Nothing extra"],
+      ["No (within 15 min)", "$0", "Nothing extra — first 15 min included"],
       ["Not sure", "$0", "Treated as no for pricing"],
-      ["Yes → within 15 min", "$0", "Needed — within 15 min with wrapping/prep (no extra charge)"],
-      ["Yes → over 15 min → No", "$0", "Required, but no extra time billed"],
-      ["Yes → over 15 min → Not sure", "$0", "Required, no extra time billed"],
-      ["Yes → over 15 min → Yes + X extra min", "Fee on X only", "Additional X min · Total (15+X) min"],
+      ["Yes + X extra min", "Fee on X only", "Additional X min · Total (15+X) min"],
       ["Extra minutes > 60", "Fee applies + staff flag", "Red note: confirm time with customer"],
     ],
     [155, 55, CONTENT_W - 210]
@@ -388,14 +385,14 @@ async function buildPdf() {
     "Shows: billed at 95/hr · two trucks",
   ]);
 
-  exampleBox(doc, "Example 10 — Disassembly within 15 min (no charge)", [
-    "1 bed frame · ~15 min · Assembly: Yes, within 15 min",
+  exampleBox(doc, "Example 10 — Prep & wrapping within 15 min (no charge)", [
+    "1 bed frame · ~15 min · Prep & wrapping: No (within 15 min)",
     "Route $95 · Assembly $0 → Total $95",
-    "Customer sees: disassembly needed — within 15 min, no extra charge.",
+    "Customer sees: prep & wrapping within 15 min, no extra charge.",
   ]);
 
-  exampleBox(doc, "Example 11 — Disassembly over 15 min (+20 extra minutes)", [
-    "1 armoire · ~15 min · Assembly: Yes, over 15 min, 20 extra minutes entered",
+  exampleBox(doc, "Example 11 — Prep & wrapping over 15 min (+20 extra minutes)", [
+    "1 armoire · ~15 min · Prep & wrapping: Yes, 20 extra minutes entered",
     "Route $95 · Assembly +$35 (20 min @ $95/hr, not added to drive time) → Total $130",
     "Customer sees: Additional 20 Minutes · Total 35 Minutes (15 included + 20).",
   ]);
@@ -414,7 +411,7 @@ async function buildPdf() {
   bullet(doc, "Estimated drive time (truck-adjusted) · round trip · miles each way");
   bullet(doc, "Local truck travel time disclaimer");
   bullet(doc, "Optional: multi-item, large-item, heavy-item handling lines");
-  bullet(doc, "Optional: disassembly/reassembly minutes (or within-15-min note)");
+  bullet(doc, "Optional: prep & wrapping minutes (or within-15-min note)");
   bullet(doc, "Optional: confirm-with-customer banner if assembly > 60 extra min");
   body(doc, "Pickup vs delivery: same numbers — wording says consignor pickup or local delivery.", {
     size: 9,

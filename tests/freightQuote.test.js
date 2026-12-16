@@ -1213,7 +1213,7 @@ test("sign PDF fills delivery company and keeps preferred days in their own fiel
   assert.ok(shortDays.y > shortValue.y && shortValue.y - shortItems.y > 16);
 });
 
-test("sign PDF wraps long disassembly access text above preferred days", async () => {
+test("sign PDF wraps long prep & wrapping access text above preferred days", async () => {
   const ctx = {
     requestId: "test-sign-assembly-wrap",
     route: { drive_minutes: 26, distance_miles: 12 },
@@ -1245,9 +1245,9 @@ test("sign PDF wraps long disassembly access text above preferred days", async (
   assert.ok(pageCount >= 1 && pageCount <= 2, "sign PDF uses at most two pages");
 
   const ops = pdfOps(buf);
-  const disassemblyLabel = pdfFind(ops, "Disassembly & reassembly");
-  const additional = pdfFind(ops, "Additional Disassembly");
-  const totalLine = pdfFind(ops, "Total Disassembly");
+  const disassemblyLabel = pdfFind(ops, "Prep & wrapping");
+  const additional = pdfFind(ops, "Additional Prep & Wrapping");
+  const totalLine = pdfFind(ops, "Total Prep & Wrapping");
   const preferred = pdfFind(ops, "CUSTOMER PREFERRED DAYS");
   const preferredVal = pdfFind(ops, "Monday 3-6");
   const items = pdfFind(ops, "ITEMS");
@@ -1272,8 +1272,8 @@ test("sign PDF wraps long disassembly access text above preferred days", async (
   // Wrapped access value must not share the preferred-days baseline.
   for (const hit of ops.filter(
     (op) =>
-      op.text.includes("Additional Disassembly") ||
-      op.text.includes("Total Disassembly & Reassembly Time")
+      op.text.includes("Additional Prep & Wrapping") ||
+      op.text.includes("Total Prep & Wrapping Time")
   )) {
     assert.ok(
       Math.abs(hit.y - preferred.y) > 6,
@@ -1905,4 +1905,84 @@ test("sign PDF image fetch: converts webp, rejects unsafe / oversize / bad data"
     return imageFetch(SIGN_IMG_URL);
   };
   assert.ok(await fetchSignPdfThumbJpeg(SIGN_IMG_URL, { fetchImpl: redirect }), "follows redirects");
+});
+test("Prep Work & Wrapping labels replace Disassembly & Reassembly on form embeds, emails, and sign PDF", async () => {
+  const fs = await import("node:fs");
+  const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+  const OLD_UI = /disassembly\s*(?:&amp;|&)\s*reassembly|require disassembly and reassembly/i;
+
+  // Form UI (PART1 paste + source + hosted markup): new heading / question, no old wording.
+  for (const p of [
+    "webflow-embeds/PART1-embed-html-css.source.html",
+    "webflow-embeds/PART1-embed-html-css.html",
+    "public/embeds/freight-part1.html",
+  ]) {
+    const html = read(p);
+    assert.match(html, /Prep Work &amp; Wrapping \(Disassembly \/ Assembly\)/, `${p} heading`);
+    assert.match(
+      html,
+      /Will prep work, wrapping, or disassembly\/assembly take longer than 15 minutes\?/,
+      `${p} question`
+    );
+    assert.match(html, /first 15 minutes of prep work, wrapping, and any disassembly\/assembly are included/);
+    assert.doesNotMatch(html, OLD_UI, `${p} has no old disassembly & reassembly wording`);
+    // Same field names / values (labels only).
+    assert.match(html, /name="lf_assembly_required"[^>]*value="yes"/);
+    assert.match(html, /name="lf_assembly_required"[^>]*value="no"/);
+    assert.match(html, /name="lf_assembly_required"[^>]*value="idk"/);
+    assert.match(html, /id="lfAssemblyExtraMins"/);
+  }
+  for (const p of ["webflow-embeds/PART2-before-body-js.source.html", "public/embeds/freight-part2.js"]) {
+    const js = read(p);
+    assert.doesNotMatch(js, OLD_UI, `${p} has no old wording`);
+    assert.match(js, /Additional Prep &amp; Wrapping Time/, `${p} additional line`);
+    assert.match(js, /Total Prep &amp; Wrapping Time/, `${p} total line`);
+  }
+
+  // Emails (customer + internal, html + text) for a 'longer than 15 minutes' job.
+  const ctx = {
+    requestId: "test-prep-labels",
+    route: { drive_minutes: 23, distance_miles: 8.9 },
+    localEstimate: {
+      estimated_price: 175,
+      drive_minutes: 23,
+      distance_miles: 8.9,
+      assembly_required: true,
+      assembly_extra_minutes: 20,
+      assembly_fee: 45,
+    },
+  };
+  const v = validateFreightQuoteRequest(
+    localDeliveryBody({
+      access: {
+        assembly_required: "yes",
+        assembly_over_15: "yes",
+        assembly_extra_minutes: 20,
+      },
+    })
+  );
+  assert.equal(v.ok, true);
+  const mail = buildFreightQuoteEmails(v.submission, ctx);
+  for (const [name, body] of Object.entries({
+    customerHtml: mail.customer.html,
+    customerText: mail.customer.text,
+    internalHtml: mail.internal.html,
+    internalText: mail.internal.text,
+  })) {
+    assert.doesNotMatch(String(body), OLD_UI, `${name} has no old wording`);
+  }
+  assert.match(mail.customer.html, /Additional Prep &amp; Wrapping Time \| 20 Minutes/);
+  assert.match(mail.customer.html, /Total Prep &amp; Wrapping Time \| 35 Minutes/);
+  assert.match(mail.customer.text, /Total Prep & Wrapping Time \| 35 Minutes/);
+  assert.match(mail.internal.html, /Prep (?:&amp;|&) Wrapping/);
+  assert.match(mail.internal.text, /Prep & Wrapping/);
+
+  // Sign PDF: ACCESS row + banner lines use the new labels.
+  const pdf = await generateLocalSignPdf(v.submission, ctx);
+  const ops = pdfOps(pdf);
+  assert.ok(pdfFind(ops, "Prep & wrapping"), "ACCESS row label");
+  assert.ok(pdfFind(ops, "Longer than 15 minutes"), "ACCESS row value");
+  assert.ok(pdfFind(ops, "Additional Prep & Wrapping Time"), "additional line");
+  assert.ok(pdfFind(ops, "Total Prep & Wrapping Time"), "total line");
+  assert.ok(!ops.some((op) => OLD_UI.test(op.text)), "sign PDF has no old wording");
 });
